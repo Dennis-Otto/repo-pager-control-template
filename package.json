@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "The jobs of Repo Pager that run Claude Code with the owner's subscription.",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "author": "Dennis Otto",
   "type": "module",
   "engines": {

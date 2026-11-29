@@ -342,4 +342,4 @@ The minutes of Actions of a private repository count against the free minutes of
 
 ## License
 
-[MIT](LICENSE).
+[AGPL-3.0-or-later](LICENSE). What a copy took from the template before this change stays under the MIT license that it came with.
