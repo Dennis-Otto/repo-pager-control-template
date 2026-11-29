@@ -299,7 +299,7 @@ const commands = {
         secret: env.PAGER_CONTROL_SECRET ?? "",
         token: env.PAGER_FIX_TOKEN ?? "",
         fetcher: io.fetch,
-        now: Date.now,
+        now: io.now,
         sleep: io.sleep,
       });
     } catch (error) {
@@ -372,7 +372,7 @@ const commands = {
       dependabot: existsSync(join(root, DEPENDABOT)),
       settings,
       fetcher: io.fetch,
-      now: Date.now,
+      now: io.now,
       sleep: io.sleep,
     });
     await appendFile(env.GITHUB_STEP_SUMMARY, setupSummary(lines));
@@ -546,6 +546,7 @@ export async function main(command, env, io) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   process.exitCode = await main(process.argv[2], process.env, {
     fetch,
+    now: Date.now,
     git: gitIn(process.env.PAGER_REPO),
     sleep: (milliseconds) =>
       new Promise((done) => setTimeout(done, milliseconds)),

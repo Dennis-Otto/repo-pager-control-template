@@ -10,7 +10,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test --experimental-test-coverage --test-coverage-include=pager/** --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 test/*.test.mjs",
+    "test": "node --import ./test/later.mjs --test --experimental-test-coverage --test-coverage-include=pager/** --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 test/*.test.mjs",
     "lint": "biome ci --error-on-warnings .",
     "diagrams": "bash scripts/diagrams.sh --check"
   },
