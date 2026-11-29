@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "description": "Claude Code for the workflow Check the Claude token, pinned here so that Dependabot keeps it current and npm ci checks its hash.",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "dependencies": {
     "@anthropic-ai/claude-code": "2.1.330"
   }
