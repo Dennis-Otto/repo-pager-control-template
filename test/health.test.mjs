@@ -593,6 +593,7 @@ describe("the command health", () => {
     const lines = [];
     const code = await main("health", env, {
       fetch: net.fetch,
+      now: () => NOW,
       sleep: async () => undefined,
       log: (line) => lines.push(line),
     });
@@ -606,11 +607,6 @@ describe("the command health", () => {
     };
   }
 
-  /** The health of a pager that is well now, by the clock of the test. */
-  function now(extra = {}) {
-    return well({ schedule: new Date().toISOString(), ...extra });
-  }
-
   /** The pager: its health for the check, and what a report gets. */
   function pager(health, reported = () => new Response("said")) {
     return (call) =>
@@ -620,7 +616,7 @@ describe("the command health", () => {
   it("passes when the pager is well, with its health in the summary and no problem", async () => {
     const net = new Net()
       .on("GET", "/rate_limit", limits())
-      .on("POST", "/control", pager(now()));
+      .on("POST", "/control", pager(well()));
     const result = await run(net);
     assert.equal(result.code, 0);
     assert.deepEqual(result.lines, ["The pager is well."]);
@@ -634,7 +630,7 @@ describe("the command health", () => {
       "POST",
       "/control",
       pager(
-        now({
+        well({
           telegram: { ok: false, error: "Telegram getMe: Unauthorized" },
           github: { ok: false, error: "GitHub answered 401: Bad JWT" },
         }),
@@ -654,7 +650,7 @@ describe("the command health", () => {
     const net = new Net().on(
       "POST",
       "/control",
-      pager(now({ github: { ok: false, error: "Bad JWT" } })),
+      pager(well({ github: { ok: false, error: "Bad JWT" } })),
     );
     const result = await run(net);
     assert.equal(result.code, 1);
@@ -676,7 +672,7 @@ describe("the command health", () => {
       "POST",
       "/control",
       pager(
-        now({ github: { ok: false, error: "Bad JWT" } }),
+        well({ github: { ok: false, error: "Bad JWT" } }),
         () => new Response("Bad Request", { status: 400 }),
       ),
     );
@@ -715,6 +711,7 @@ describe("the command health", () => {
         fetch: () => {
           throw new TypeError("fetch failed");
         },
+        now: () => NOW,
         sleep: () => {
           throw new RangeError("a bug of the job");
         },

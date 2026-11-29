@@ -342,17 +342,15 @@ describe("the command doctor", () => {
     const lines = [];
     const io = {
       fetch: net.fetch,
+      now: () => NOW,
       sleep: async () => undefined,
       log: (line) => lines.push(line),
     };
     return { dir, env, io, lines };
   }
 
-  /** A pager that is well right now, since the command reads the real clock. */
-  const live = () =>
-    network().on("POST", "/control", () =>
-      json(well({ schedule: new Date().toISOString() })),
-    );
+  /** A pager that is well as of NOW, the clock that world() hands in. */
+  const live = () => network().on("POST", "/control", () => json(well()));
 
   it("passes a copy that is set up and writes its summary", async () => {
     const w = await world(live(), { ".github/template.json": SETTINGS });
