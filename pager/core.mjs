@@ -515,6 +515,28 @@ function issueCommentOf(payload) {
   return { issueComment: positive(issueComment, "the issue comment") };
 }
 
+/**
+ * What the draft of a pull request answers instead of a comment, if a review of
+ * someone else or a comment in the code opened or changed its thing: `review` or
+ * `reviewComment`, its id in GitHub's REST API, one of the two and with a pull request
+ * only. A pager before the reviews sends neither.
+ */
+function reviewOf(payload) {
+  const named = ["review", "reviewComment"].filter(
+    (field) => payload[field] !== undefined,
+  );
+  if (named.length === 0) {
+    return {};
+  }
+  if (!payload.pull) {
+    refuse("a review comes with a pull request only");
+  }
+  if (named.length > 1 || payload.issueComment !== undefined) {
+    refuse("a draft answers one comment or review");
+  }
+  return { [named[0]]: positive(payload[named[0]], "the review") };
+}
+
 /** The key of the notes of a release, as the pager names them: notesKey() of the pager. */
 const KEY = /^[0-9a-f]{8}$/;
 
@@ -601,6 +623,7 @@ export function readJob(eventName, event, owner) {
         pull: payload.pull,
         ...discussionOf(payload),
         ...issueCommentOf(payload),
+        ...reviewOf(payload),
         language: spoken,
       };
     }
@@ -859,13 +882,18 @@ export function task(job, files, data = "", workflows = false) {
   }
   if (job.kind === "draft") {
     const what = job.pull ? "pull request" : "issue";
+    const answered = [
+      ["issueComment", "comment"],
+      ["review", "review"],
+      ["reviewComment", "comment in the code"],
+    ].find(([field]) => job[field] !== undefined)?.[1];
     const answering =
-      job.issueComment === undefined
+      answered === undefined
         ? ""
-        : ` The reply answers the newest comment of someone else, which \`answering\` of that file holds unless it was deleted, and goes below the ${what} as a comment of its own.`;
+        : ` The reply answers the newest ${answered} of someone else, which \`answering\` of that file holds unless it was deleted, and goes below the ${what} as a comment of its own${job.pull ? ", so name the file or quote the words where it answers a point of the code" : ""}.`;
     return [
       ...head,
-      `Draft a reply in the maintainer's name to the ${what} ${job.repo}#${job.number}, someone else's contribution: \`data/thread.json\` holds it with its comments${job.pull ? " and the changed files" : ""}.${answering} The repository is checked out in \`repo/\`; look things up there, such as the code that the ${what} is about, its README and CONTRIBUTING.md.`,
+      `Draft a reply in the maintainer's name to the ${what} ${job.repo}#${job.number}, someone else's contribution: \`data/thread.json\` holds it with its comments${job.pull ? ", and in `pull` the state of its checks, its reviews, the threads in its code and the changed files" : ""}; \`omitted\`, where it is there, counts the ones that it leaves out.${answering} The repository is checked out in \`repo/\`; look things up there, such as the code that the ${what} is about, its README and CONTRIBUTING.md.`,
       "",
       "Write it as the maintainer writes, by `data/voice.md`. The maintainer reads the draft on their phone and posts it with a button, exactly as you write it, or edits it first.",
       "",

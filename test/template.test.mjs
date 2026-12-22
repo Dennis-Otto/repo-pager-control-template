@@ -18,6 +18,7 @@ import {
   filesOf,
   isOwn,
   lastPage,
+  NAMED,
   pullBody,
   reportOf,
   SETTINGS,
@@ -75,6 +76,15 @@ const HERE_FILES = {
   [SETTINGS]: "settings-mine",
 };
 
+/** The commits of the template, the newest first, as GitHub lists them. */
+const change = (id, message) => ({ sha: id, commit: { message } });
+const NEWS = [
+  change(LATEST, "feat: read the reviews (#71)\n\nMore words.\n"),
+  change(sha("9"), "fix: ride out a 502 of [GitHub] for <b> (#70)"),
+  change(OLD, "ci: bump the actions (#69)"),
+  change(sha("8"), "docs: an older change (#68)"),
+];
+
 function github({
   here = settings(),
   theirs = settings({ commit: "", own: ["pager/voice.md"] }),
@@ -82,6 +92,7 @@ function github({
   oldTree = () => json(tree(OLD_FILES)),
   open = [],
   ref = () => json({}, 201),
+  news = NEWS,
 } = {}) {
   const net = new Net()
     .on("GET", `/repos/${HOME}`, () => json({ default_branch: "main" }))
@@ -99,6 +110,9 @@ function github({
       json(tree(latestFiles)),
     )
     .on("GET", `/repos/${TEMPLATE}/git/trees/${OLD}?recursive=1`, oldTree)
+    .on("GET", `/repos/${TEMPLATE}/commits?sha=${LATEST}&per_page=100`, () =>
+      json(news),
+    )
     .on("GET", /\/git\/blobs\//, (call) => {
       const id = call.url.split("/").at(-1);
       return json({ content: `${base64(`<${id}>`)}\n`, size: id.length + 2 });
@@ -390,6 +404,57 @@ describe("what a repository takes", () => {
 });
 
 describe("the pull request of the template", () => {
+  it("names what changed in the template since the last take, each with a link", async () => {
+    const bodyOf = async (fields) => {
+      const net = github(fields);
+      await take(net);
+      return net.to(`/repos/${HOME}/pulls`)[0].body.body;
+    };
+    // The titles alone, without the numbers, which would point into this repository.
+    const commit = `https://github.com/${TEMPLATE}/commit`;
+    const named = await bodyOf();
+    assert.ok(
+      named.includes(
+        [
+          "What changed there, the newest first:",
+          "",
+          `- [feat: read the reviews](${commit}/${LATEST})`,
+          `- [fix: ride out a 502 of \\[GitHub\\] for \\<b>](${commit}/${sha("9")})`,
+          "",
+          "The files:",
+          "",
+          "- `pager/core.mjs`",
+        ].join("\n"),
+      ),
+      named,
+    );
+    // More than the description names, or a commit that the template no longer has.
+    const many = Array.from({ length: NAMED + 1 }, (_, index) =>
+      change(String(index).padStart(40, "0"), `fix: ${index}`),
+    );
+    for (const news of [[...many, ...NEWS], many.slice(0, 3)]) {
+      const body = await bodyOf({ news });
+      assert.match(body, /\n- and older changes, which the comparison shows\n/);
+      assert.equal(
+        body.match(/^- \[fix: \d+\]/gm).length,
+        Math.min(news.length, NAMED),
+      );
+    }
+    // GitHub doesn't list them: the pull request comes all the same.
+    const net = github().on("GET", /\/commits\?sha=/, () =>
+      json({ message: "Bad Gateway" }, 502),
+    );
+    assert.equal((await take(net)).state, "opened");
+    assert.doesNotMatch(
+      net.to(`/repos/${HOME}/pulls`)[0].body.body,
+      /What changed there/,
+    );
+    const broken = github().on("GET", /\/commits\?sha=/, () => {
+      throw new TypeError("fetch failed");
+    });
+    await assert.rejects(take(broken), TypeError);
+  });
+
   it("opens one with a signed commit of the changes and the commit it took", async () => {
     const net = github();
     const result = await take(net);
@@ -637,6 +702,19 @@ describe("the pull request of the template", () => {
       world({ templateCommits: [commit(OLD, "tree-old")] }),
     );
     assert.deepEqual(unknown.changes.remove, []);
+    // The description compares with the commit that the copy was made from, and names
+    // nothing where that isn't known.
+    const net = world({ templateCommits: [commit(OLD, "tree-head")] });
+    await take(net);
+    assert.match(
+      net.to(`/repos/${HOME}/pulls`)[0].body.body,
+      /\[b{12}\.\.\.c{12}\][\s\S]*What changed there[\s\S]*read the reviews/,
+    );
+    const lost = world({ templateCommits: [] });
+    await take(lost);
+    const body = lost.to(`/repos/${HOME}/pulls`)[0].body.body;
+    assert.match(body, /changed, \[c{12}\]\(/);
+    assert.doesNotMatch(body, /What changed there/);
   });
 
   it("reads the last page of a header Link", () => {
@@ -820,6 +898,49 @@ describe("the merge of the pull request of the template", () => {
     });
     assert.deepEqual(outcome, { state: "merged" });
     assert.deepEqual(seen, [0]);
+  });
+
+  it("rides out a look that GitHub or the network fails, and throws only when none came through", async () => {
+    const failing = (fail, looks) => {
+      const net = checking(new Net());
+      const good = net.rules.find(
+        (rule) => rule.pattern === `/repos/${HOME}/pulls/8`,
+      ).answer;
+      let look = 0;
+      net.on("GET", `/repos/${HOME}/pulls/8`, (call) => {
+        look += 1;
+        return look > looks ? good(call) : fail();
+      });
+      return net;
+    };
+    const network = () => {
+      throw new TypeError("fetch failed");
+    };
+    for (const fail of [
+      () => json({ message: "Bad Gateway" }, 502),
+      () => json({ message: "Too many requests" }, 429),
+      network,
+      () => {
+        throw new DOMException("The operation timed out", "TimeoutError");
+      },
+    ]) {
+      const { outcome, sleeps } = await ask(failing(fail, 2));
+      assert.deepEqual(outcome, { state: "merged" });
+      assert.equal(sleeps.length, 3);
+    }
+    await assert.rejects(
+      ask(failing(() => json({ message: "Bad Gateway" }, 502), WAIT.looks)),
+      { status: 502 },
+    );
+    // A refusal that the next look gets again, and an error of the code, end it at once.
+    const refused = failing(() => json({ message: "Forbidden" }, 403), 99);
+    await assert.rejects(ask(refused), { status: 403 });
+    assert.equal(refused.calls.length, 1);
+    const wrong = failing(() => {
+      throw new RangeError("a bug");
+    }, 99);
+    await assert.rejects(ask(wrong), RangeError);
+    assert.equal(wrong.calls.length, 1);
   });
 
   it("gives up after half an hour of checks that still run", async () => {

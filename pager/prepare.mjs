@@ -17,19 +17,24 @@ import {
 } from "./core.mjs";
 import { GitHubError } from "./github.mjs";
 import { dataOutputs, PACK, packOf, sizeOf } from "./pack.mjs";
+import {
+  checksOf,
+  cut,
+  halve,
+  ROLLUP,
+  THREAD,
+  thread,
+  threadCuts,
+} from "./thread.mjs";
 
 /**
- * The most of each text that Claude reads, in characters; of a log, its lines and
- * the characters of each; the most jobs whose logs it reads, and attempts of a run
- * that the job looks through for the one that failed.
+ * The most of each text that Claude reads, in characters, as THREAD of
+ * pager/thread.mjs says for a draft; of a log, its lines and the characters of each;
+ * the most jobs whose logs it reads, and attempts of a run that the job looks through
+ * for the one that failed.
  */
 export const READ = {
-  body: 20000,
-  comment: 5000,
-  comments: 50,
-  replies: 20,
-  patch: 4000,
-  patches: 60000,
+  ...THREAD,
   log: 400,
   line: 1000,
   jobs: 5,
@@ -45,18 +50,7 @@ const SNAPSHOT = `query($owner: String!, $pulls: String!, $issues: String!) {
         defaultBranchRef {
           name
           target {
-            ... on Commit {
-              statusCheckRollup {
-                state
-                contexts(first: 100) {
-                  nodes {
-                    __typename
-                    ... on CheckRun { name conclusion }
-                    ... on StatusContext { context state }
-                  }
-                }
-              }
-            }
+            ... on Commit { ${ROLLUP} }
           }
         }
       }
@@ -84,20 +78,6 @@ const SNAPSHOT = `query($owner: String!, $pulls: String!, $issues: String!) {
   }
 }`;
 
-const FAILED = new Set([
-  "FAILURE",
-  "TIMED_OUT",
-  "CANCELLED",
-  "ACTION_REQUIRED",
-  "STARTUP_FAILURE",
-  "ERROR",
-]);
-
-function cut(value, max) {
-  const text = String(value ?? "");
-  return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
 /** The state of the owner's repositories, open pull requests and open issues. */
 export async function snapshot(api, owner) {
   const scope = `user:${owner} is:open archived:false sort:updated-desc`;
@@ -107,19 +87,12 @@ export async function snapshot(api, owner) {
     issues: `${scope} is:issue`,
   });
   const repositories = (data?.repositoryOwner?.repositories?.nodes ?? []).map(
-    (node) => {
-      const rollup = node.defaultBranchRef?.target?.statusCheckRollup;
-      const failing = (rollup?.contexts?.nodes ?? [])
-        .filter((each) => FAILED.has(each.conclusion ?? each.state))
-        .map((each) => each.name ?? each.context);
-      return {
-        repo: node.nameWithOwner,
-        branch: node.defaultBranchRef?.name ?? null,
-        checks: rollup?.state ?? null,
-        failing,
-        release: node.latestRelease?.tagName ?? null,
-      };
-    },
+    (node) => ({
+      repo: node.nameWithOwner,
+      branch: node.defaultBranchRef?.name ?? null,
+      ...checksOf(node.defaultBranchRef?.target?.statusCheckRollup),
+      release: node.latestRelease?.tagName ?? null,
+    }),
   );
   const pulls = (data?.pulls?.nodes ?? [])
     .filter((node) => node?.number !== undefined)
@@ -145,168 +118,6 @@ export async function snapshot(api, owner) {
       labels: (node.labels?.nodes ?? []).map((label) => label.name),
     }));
   return { repositories, pulls, issues };
-}
-
-/** A comment of a discussion, with its author, as Claude reads it. */
-const MESSAGE = "url body createdAt authorAssociation author { login }";
-
-/** A discussion with its last comments and their last replies. */
-const DISCUSSION = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    discussion(number: $number) {
-      ${MESSAGE} title closed
-      category { name }
-      comments(last: ${READ.comments}) {
-        nodes { ${MESSAGE} replies(last: ${READ.replies}) { nodes { ${MESSAGE} } } }
-      }
-    }
-  }
-}`;
-
-/** The comment that the reply answers, which may be older than the last comments. */
-const ANSWERING = `query($id: ID!) {
-  node(id: $id) { ... on DiscussionComment { ${MESSAGE} } }
-}`;
-
-/** A message of a discussion: its author, when, and its text, not too long. */
-function message(node, max) {
-  return {
-    url: node.url,
-    author: node.author?.login ?? null,
-    association: node.authorAssociation,
-    created: node.createdAt,
-    body: cut(node.body, max),
-  };
-}
-
-/**
- * A discussion with its last comments and their replies, through the GraphQL API,
- * which alone has discussions, and in `answering` the comment that the reply
- * answers, if it answers one.
- */
-export async function discussion(api, job) {
-  const [owner, name] = job.repo.split("/");
-  const data = await api.graphql(DISCUSSION, {
-    owner,
-    name,
-    number: job.number,
-  });
-  const found = data?.repository?.discussion;
-  if (!found) {
-    throw new GitHubError(404, `${job.repo} has no discussion #${job.number}`);
-  }
-  const result = {
-    repo: job.repo,
-    number: job.number,
-    kind: "discussion",
-    ...message(found, READ.body),
-    title: found.title,
-    category: found.category?.name ?? null,
-    state: found.closed ? "closed" : "open",
-    comments: (found.comments?.nodes ?? []).map((comment) => ({
-      ...message(comment, READ.comment),
-      replies: (comment.replies?.nodes ?? []).map((reply) =>
-        message(reply, READ.comment),
-      ),
-    })),
-  };
-  if (job.comment === undefined) {
-    return result;
-  }
-  const answering = (await api.graphql(ANSWERING, { id: job.comment }))?.node;
-  if (!answering?.url) {
-    throw new GitHubError(404, "the comment that the reply answers is gone");
-  }
-  return { ...result, answering: message(answering, READ.comment) };
-}
-
-/** A comment of an issue or a pull request: its address, its author, when, and its text, not too long. */
-function issueComment(comment) {
-  return {
-    url: comment.html_url,
-    author: comment.user?.login ?? null,
-    association: comment.author_association,
-    created: comment.created_at,
-    body: cut(comment.body, READ.comment),
-  };
-}
-
-/**
- * The comment of an issue or a pull request that the reply answers, which may be
- * older than the last comments, or none when it is gone: the reply goes below the
- * issue or the pull request all the same.
- */
-async function answeringComment(api, job) {
-  try {
-    return issueComment(
-      await api.get(`/repos/${job.repo}/issues/comments/${job.issueComment}`),
-    );
-  } catch (error) {
-    if (error instanceof GitHubError && error.status === 404) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-/**
- * An issue or pull request with its comments and, for a pull request, its changes,
- * and in `answering` the comment that the reply answers, if it answers one; a
- * discussion with its comments and their replies.
- */
-export async function thread(api, job) {
-  if (job.discussion) {
-    return discussion(api, job);
-  }
-  const path = `/repos/${job.repo}`;
-  const issue = await api.get(`${path}/issues/${job.number}`);
-  const comments = await api.get(
-    `${path}/issues/${job.number}/comments?per_page=100`,
-  );
-  const result = {
-    repo: job.repo,
-    number: job.number,
-    kind: job.pull ? "pull request" : "issue",
-    url: issue.html_url,
-    title: issue.title,
-    state: issue.state,
-    author: issue.user?.login ?? null,
-    association: issue.author_association,
-    labels: (issue.labels ?? []).map((label) => label.name ?? label),
-    created: issue.created_at,
-    body: cut(issue.body, READ.body),
-    comments: comments.slice(-READ.comments).map(issueComment),
-  };
-  if (job.issueComment !== undefined) {
-    const answering = await answeringComment(api, job);
-    if (answering !== null) {
-      result.answering = answering;
-    }
-  }
-  if (!job.pull) {
-    return result;
-  }
-  const pull = await api.get(`${path}/pulls/${job.number}`);
-  const files = await api.get(`${path}/pulls/${job.number}/files?per_page=100`);
-  let left = READ.patches;
-  result.pull = {
-    head: pull.head?.label ?? null,
-    base: pull.base?.ref ?? null,
-    additions: pull.additions,
-    deletions: pull.deletions,
-    files: files.map((file) => {
-      const patch = cut(file.patch, Math.min(READ.patch, Math.max(left, 0)));
-      left -= patch.length;
-      return {
-        name: file.filename,
-        status: file.status,
-        additions: file.additions,
-        deletions: file.deletions,
-        patch,
-      };
-    }),
-  };
-  return result;
 }
 
 /** A line of a log as Claude reads it: without its time and its colors, and not too long. */
@@ -517,14 +328,31 @@ export function healthRun(body) {
     : { run: value.run };
 }
 
-/** The failed jobs of one attempt of a run. */
-async function failedJobs(api, repo, run, attempt) {
-  const answer = await api.get(
-    `/repos/${repo}/actions/runs/${run}/attempts/${attempt}/jobs?per_page=100`,
-  );
-  return (answer.jobs ?? [])
-    .filter((job) => JOB_FAILED.has(job.conclusion))
-    .map((job) => ({ id: job.id, name: job.name ?? null }));
+/** The most jobs of an attempt that GitHub gives on one page. */
+const PAGE = 100;
+
+/** The jobs of one attempt of a run, those of its further pages too. */
+async function jobsOfAttempt(api, repo, run, attempt) {
+  const path = `/repos/${repo}/actions/runs/${run}/attempts/${attempt}/jobs?per_page=${PAGE}`;
+  const jobs = [];
+  let found;
+  let page = 1;
+  do {
+    const answer = await api.get(page === 1 ? path : `${path}&page=${page}`);
+    found = answer.jobs ?? [];
+    jobs.push(...found);
+    page += 1;
+  } while (found.length === PAGE);
+  return jobs;
+}
+
+/** What Claude reads of a job that GitHub cancelled, in `note`. */
+const CANCELLED =
+  "GitHub cancelled this job, at its time limit, by hand or for a newer run: its log ends where it stopped";
+
+/** How long a job ran, in milliseconds. */
+function ranFor(job) {
+  return Date.parse(job.completed_at) - Date.parse(job.started_at);
 }
 
 /**
@@ -533,6 +361,11 @@ async function failedJobs(api, repo, run, attempt) {
  * an attempt are those of its newest, which may be a rerun that still runs, so the
  * job always names the attempt. The newest attempt and its state go along: one
  * that runs or passed says that the failure is being retried or passed on retry.
+ *
+ * GitHub calls a job that it stopped at its time limit cancelled, not timed out, and
+ * the bot-health bot and the pager take a run of such a job for a failure: so without
+ * a failed job in any attempt, the cancelled ones of the newest that has some are it,
+ * the one that ran the longest first.
  */
 async function runOf(api, repo, id, named) {
   const run = await api.get(`/repos/${repo}/actions/runs/${id}`);
@@ -549,13 +382,30 @@ async function runOf(api, repo, id, named) {
           (_, index) => newest - index,
         )
       : [named];
+  let stopped = { run: { id, attempt: null, latest }, jobs: [] };
   for (const attempt of tries) {
-    const jobs = await failedJobs(api, repo, id, attempt);
-    if (jobs.length > 0) {
-      return { run: { id, attempt, latest }, jobs };
+    const jobs = await jobsOfAttempt(api, repo, id, attempt);
+    const failed = jobs
+      .filter((job) => JOB_FAILED.has(job.conclusion))
+      .map((job) => ({ id: job.id, name: job.name ?? null }));
+    if (failed.length > 0) {
+      return { run: { id, attempt, latest }, jobs: failed };
+    }
+    const cancelled = jobs.filter((job) => job.conclusion === "cancelled");
+    if (cancelled.length > 0 && stopped.jobs.length === 0) {
+      stopped = {
+        run: { id, attempt, latest },
+        jobs: cancelled
+          .sort((a, b) => ranFor(b) - ranFor(a))
+          .map((job) => ({
+            id: job.id,
+            name: job.name ?? null,
+            note: CANCELLED,
+          })),
+      };
     }
   }
-  return { run: { id, attempt: null, latest }, jobs: [] };
+  return stopped;
 }
 
 /**
@@ -622,7 +472,7 @@ export async function failures(api, job) {
     }
     details.jobs = [];
     for (const each of found.jobs) {
-      const read = { id: each.id, name: each.name };
+      const read = { ...each };
       details.jobs.push(read);
       if (Object.keys(logs).length === READ.jobs) {
         read.unread = `the job reads the logs of ${READ.jobs} jobs at most`;
@@ -652,7 +502,6 @@ export async function failures(api, job) {
  */
 export const BY_ITSELF = " (by itself)";
 const WORKFLOW = "pager.yml";
-const PAGE = 100;
 
 /**
  * Whether a job started without a press of the owner: a translation, which the
@@ -723,58 +572,8 @@ export async function held(job, api, { paused, daily, ...today }) {
     : `today's runs that start by themselves, drafts of discussions and translations, reached PAGER_DAILY_RUNS, ${limit}; the count starts again at 00:00 UTC`;
 }
 
-/** A text that the job prepare never halves, since halving it gains too little. */
-const SHORTEST = 200;
-
 /** The folders of the data of a job, which are there even when empty. */
 const FOLDERS = ["logs"];
-
-/**
- * Leave out the older half of the comments of a thread, with their replies in a
- * discussion; the comment that the reply answers stays, and `omitted` tells Claude
- * how many comments it doesn't see.
- */
-function fewerComments(shown) {
-  const count = shown.comments.length;
-  if (count === 0) {
-    return false;
-  }
-  const dropped = Math.ceil(count / 2);
-  shown.comments = shown.comments.slice(dropped);
-  shown.omitted = { comments: (shown.omitted?.comments ?? 0) + dropped };
-  return true;
-}
-
-/** Halve each text under `key` that is longer than SHORTEST; false if none is. */
-function halve(holders, key) {
-  let cut = false;
-  for (const holder of holders) {
-    const text = holder[key];
-    if (text.length > SHORTEST) {
-      holder[key] = `${text.slice(0, Math.floor(text.length / 2))}…`;
-      cut = true;
-    }
-  }
-  return cut;
-}
-
-/**
- * The cuts of a thread, for a draft whose data doesn't fit its pack: the older
- * comments, then the patches of a pull request. `write` writes the thread anew.
- */
-function threadCuts(shown, write) {
-  const patches = shown.pull?.files ?? [];
-  return [
-    {
-      size: () => JSON.stringify(shown.comments).length,
-      cut: () => fewerComments(shown) && write(),
-    },
-    {
-      size: () => JSON.stringify(patches.map((file) => file.patch)).length,
-      cut: () => halve(patches, "patch") && write(),
-    },
-  ];
-}
 
 /**
  * The cuts of a fix: the part of each log, in half the lines, read again from the

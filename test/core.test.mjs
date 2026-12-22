@@ -300,6 +300,36 @@ describe("the events", () => {
     }
   });
 
+  it("takes a draft of a pull request with the review or the comment in the code that the reply answers", () => {
+    const draft = { item: ITEM, repo: REPO, number: 12, pull: true };
+    for (const field of ["review", "reviewComment"]) {
+      assert.deepEqual(read("pager-draft", { ...draft, [field]: 7 }), {
+        kind: "draft",
+        ...draft,
+        [field]: 7,
+        language: "en",
+      });
+      for (const id of [0, "7", null]) {
+        refuses(
+          () => read("pager-draft", { ...draft, [field]: id }),
+          /the review isn't a positive number/,
+        );
+      }
+      refuses(
+        () => read("pager-draft", { ...draft, pull: false, [field]: 7 }),
+        /a review comes with a pull request only/,
+      );
+      refuses(
+        () => read("pager-draft", { ...draft, [field]: 7, issueComment: 9 }),
+        /answers one comment or review/,
+      );
+    }
+    refuses(
+      () => read("pager-draft", { ...draft, review: 7, reviewComment: 8 }),
+      /answers one comment or review/,
+    );
+  });
+
   it("takes a fix of an alarm or alert, with at most 20 entries of its repository", () => {
     const fix = { item: ITEM, repo: REPO, kind: "alarm", entries: [ENTRY] };
     assert.deepEqual(read("pager-fix", fix), {
@@ -732,8 +762,24 @@ describe("the schemas and the tasks", () => {
     const pull = task({ kind: "draft", repo: REPO, number: 3, pull: true }, []);
     assert.match(
       pull,
-      /the pull request monalisa\/demo#3.*and the changed files/,
+      /the pull request monalisa\/demo#3.*the state of its checks, its reviews, the threads in its code and the changed files/,
     );
+    for (const [field, what] of [
+      ["review", "review"],
+      ["reviewComment", "comment in the code"],
+    ]) {
+      const review = task(
+        { kind: "draft", repo: REPO, number: 3, pull: true, [field]: 7 },
+        ["thread.json"],
+      );
+      assert.ok(
+        review.includes(
+          `The reply answers the newest ${what} of someone else, which \`answering\` of that file holds`,
+        ),
+        what,
+      );
+      assert.match(review, /so name the file or quote the words/);
+    }
     const discussion = task(
       { kind: "draft", repo: REPO, number: 31, pull: false, discussion: true },
       ["thread.json", "voice.md"],

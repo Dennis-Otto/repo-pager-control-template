@@ -37,6 +37,12 @@ const MARK =
  */
 export const WAIT = { every: 60_000, looks: 30 };
 
+/**
+ * The most changes of the template that the description of its pull request names, the
+ * newest first; its link to the comparison shows the others.
+ */
+export const NAMED = 30;
+
 /** The ends of a check that let a pull request merge. */
 const PASSED = new Set(["success", "neutral", "skipped"]);
 
@@ -162,7 +168,36 @@ export function changesOf({ latest, before, here, own }) {
   return { write, remove };
 }
 
-/** The description of the pull request, with the mark of what it takes. */
+/**
+ * A change of the template as a link to its commit: the title of its pull request,
+ * without the number, which would point to a pull request of this repository. Inside a
+ * link, GitHub makes no reference and no mention of a word.
+ */
+function linkOf(template, { sha, title }) {
+  const text = title
+    .replace(/ \(#\d+\)$/, "")
+    .replace(/[\\[\]<]/g, (sign) => `\\${sign}`);
+  return `- [${text}](https://github.com/${template}/commit/${sha})`;
+}
+
+/** The changes of the template by their titles, or nothing when none came. */
+function newsOf(template, { titles, more }) {
+  return titles.length === 0
+    ? []
+    : [
+        "What changed there, the newest first:",
+        "",
+        ...titles.map((title) => linkOf(template, title)),
+        ...(more ? ["- and older changes, which the comparison shows"] : []),
+        "",
+      ];
+}
+
+/**
+ * The description of the pull request, with the mark of what it takes: the changes of
+ * the template since `commit`, the one that this repository took last or was made
+ * from, or "" when that isn't known, by their titles in `news`, and the files.
+ */
 export function pullBody({
   template,
   commit,
@@ -171,6 +206,7 @@ export function pullBody({
   made,
   merge,
   changes,
+  news = { titles: [], more: false },
 }) {
   const since =
     commit === ""
@@ -181,7 +217,10 @@ export function pullBody({
     ...changes.remove.map((path) => `- \`${path}\` (deleted)`),
   ].join("\n");
   return [
-    `The template [${template}](https://github.com/${template}) changed, ${since}, and this pull request takes its files into this control repository:`,
+    `The template [${template}](https://github.com/${template}) changed, ${since}, and this pull request takes its files into this control repository.`,
+    "",
+    ...newsOf(template, news),
+    "The files:",
     "",
     list,
     "",
@@ -246,10 +285,10 @@ export function lastPage(link) {
 }
 
 /**
- * The files of the template at the commit that a repository was made from, before
- * its first take: "Use this template" copies the tree of the template's latest
- * commit into the repository's first commit, so the template's newest commit up
- * to that date with the same tree is it. An empty map when none has that tree.
+ * The commit of the template that a repository was made from, before its first take:
+ * "Use this template" copies the tree of the template's latest commit into the
+ * repository's first commit, so the template's newest commit up to that date with the
+ * same tree is it. Empty when none has that tree.
  */
 async function originOf(api, repo, here, template, source) {
   const path = `/repos/${repo}/commits?sha=${here.branch}&per_page=1`;
@@ -266,7 +305,39 @@ async function originOf(api, repo, here, template, source) {
   const match = commits.find(
     (entry) => entry.commit.tree.sha === root.commit.tree.sha,
   );
-  return match === undefined ? new Map() : treeOf(api, template, match.sha);
+  return match?.sha ?? "";
+}
+
+/**
+ * The titles of the template's commits from its latest back to `since`, the newest
+ * first, NAMED at most, and whether there are more: each is a squashed pull request,
+ * named by its title. Without `since`, or when GitHub doesn't list them, none, since
+ * the pull request is right without them.
+ */
+async function newsSince(api, template, since, latest) {
+  if (since === "") {
+    return { titles: [], more: false };
+  }
+  let commits;
+  try {
+    commits = await api.get(
+      `/repos/${template}/commits?sha=${latest}&per_page=100`,
+    );
+  } catch (error) {
+    if (error?.status === undefined) {
+      throw error;
+    }
+    return { titles: [], more: false };
+  }
+  const end = commits.findIndex((entry) => entry.sha === since);
+  const newer = end === -1 ? commits : commits.slice(0, end);
+  return {
+    titles: newer.slice(0, NAMED).map(({ sha, commit }) => ({
+      sha,
+      title: commit.message.split("\n")[0],
+    })),
+    more: end === -1 || newer.length > NAMED,
+  };
 }
 
 /**
@@ -290,11 +361,11 @@ export async function takeTemplate({ api, repo, write }) {
   }
   const source = await tipOf(api, template);
   const latest = await treeOf(api, template, source.sha);
+  const since =
+    commit === "" ? await originOf(api, repo, here, template, source) : commit;
   let before = new Map();
-  if (commit === "") {
-    before = await originOf(api, repo, here, template, source);
-  } else {
-    before = await treeOf(api, template, commit).catch((error) => {
+  if (since !== "") {
+    before = await treeOf(api, template, since).catch((error) => {
       // A commit that the template no longer has: only its deletions are lost.
       if (error?.status === 404 || error?.status === 422) {
         return new Map();
@@ -389,12 +460,13 @@ export async function takeTemplate({ api, repo, write }) {
   }
   const body = pullBody({
     template,
-    commit,
+    commit: since,
     latest: source.sha,
     head: here.sha,
     made,
     merge: found.merge,
     changes,
+    news: await newsSince(api, template, since, source.sha),
   });
   if (open !== undefined) {
     // Open again, should someone have closed it since: a pull request that GitHub
@@ -465,26 +537,51 @@ export async function checksOf({ api, repo, number, made }) {
 }
 
 /**
+ * Whether an error of a look at the checks may be gone at the next one, a minute later,
+ * though the tries of pager/github.mjs met it: a network that failed, which fetch
+ * throws as a TypeError, a request that hung, an error of GitHub's servers or its rate
+ * limit. Any other refusal, such as a permission that the token lacks, stays.
+ */
+function passes(error) {
+  return error?.status === undefined
+    ? error instanceof TypeError || error?.name === "TimeoutError"
+    : error.status >= 500 || error.status === 429;
+}
+
+/**
  * Wait for the checks of the pull request that takeTemplate brought, and merge it
  * with a squash once every one passed: with `merger`, PAGER_FIX_TOKEN, since only a
  * token with Workflows may merge a change of a workflow, and only while its head is
  * still the commit that the workflow made, which GitHub checks once more as it
  * merges. A private repository on GitHub Free has no ruleset that would hold a red
- * pull request, so this is what holds it. Returns the state of checksOf, `late`
- * when its checks still run at the end of the wait, `merged`, or `refused` with
- * GitHub's reason.
+ * pull request, so this is what holds it. A look that GitHub or the network fails
+ * counts as none, and the next one comes a minute later. Returns the state of checksOf,
+ * `late` when its checks still run at the end of the wait, `merged`, or `refused` with
+ * GitHub's reason; throws the last failure when no look came through.
  */
 export async function settle({ api, merger, repo, number, made, sleep }) {
   let checks;
+  let failure;
   for (let look = 1; look <= WAIT.looks; look += 1) {
     // Wait before the first look as well: GitHub registers the runs of a new head
     // one by one, and a look right away could find only a run that ended at once
     // (all its jobs skipped) and take the commit for passed before Tests exists.
     await sleep(WAIT.every);
-    checks = await checksOf({ api, repo, number, made });
+    try {
+      checks = await checksOf({ api, repo, number, made });
+    } catch (error) {
+      if (!passes(error)) {
+        throw error;
+      }
+      failure = error;
+      continue;
+    }
     if (checks.state !== "pending") {
       break;
     }
+  }
+  if (checks === undefined) {
+    throw failure;
   }
   if (checks.state === "pending") {
     return { state: "late" };
