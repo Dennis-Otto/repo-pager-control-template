@@ -17,6 +17,7 @@ import {
 } from "./core.mjs";
 import { GitHubError } from "./github.mjs";
 import { dataOutputs, PACK, packOf, sizeOf } from "./pack.mjs";
+import { entriesOf, shownFor, threadOf, unreadable } from "./thing.mjs";
 import {
   checksOf,
   cut,
@@ -609,14 +610,79 @@ function fixCuts(found, files, write) {
   ];
 }
 
+/** A thread in the files of a job, and the cuts that make it smaller. */
+function threadFile(shown, files) {
+  const write = () => {
+    files["thread.json"] = JSON.stringify(shown, null, 1);
+    return true;
+  };
+  write();
+  return threadCuts(shown, write);
+}
+
+/** What fails in the files of a job, with its logs, and the cuts that make it smaller. */
+function failuresFile(found, files) {
+  const write = () => {
+    files["failures.json"] = JSON.stringify(found.entries, null, 1);
+    return true;
+  };
+  write();
+  Object.assign(files, found.logs);
+  return fixCuts(found, files, write);
+}
+
+/**
+ * What GitHub shows of the thing whose topic a text came from, in the files of the
+ * job: the thread of a contribution, a release or pictures, or what fails with its
+ * logs. An answer without it is still an answer, so what GitHub doesn't show says why
+ * in `unread` of the thing. Returns the cuts of those files, and the repository to
+ * check out, which is there only once GitHub showed the job something of it.
+ */
+async function thingFiles(api, item, files) {
+  const thing = { ...item };
+  const shown = { cuts: [], repo: "" };
+  const why = unreadable(item.kind);
+  const named = threadOf(item);
+  const entries = entriesOf(item);
+  if (why !== undefined) {
+    thing.unread = why;
+  }
+  try {
+    if (named !== null) {
+      const read = shownFor(item, await thread(api, named));
+      shown.cuts = threadFile(read, files);
+      shown.repo = item.repo;
+    } else if (entries !== null) {
+      const found = await failures(api, { repo: item.repo, entries });
+      shown.cuts = failuresFile(found, files);
+      shown.repo = found.entries.some((entry) => entry.unread === undefined)
+        ? item.repo
+        : "";
+    } else if (item.kind === "alert") {
+      // The message names the file of an alert, which its repository shows.
+      await api.get(`/repos/${item.repo}`);
+      shown.repo = item.repo;
+    }
+  } catch (failure) {
+    if (!(failure instanceof GitHubError)) {
+      throw failure;
+    }
+    thing.unread ??= `it didn't come from GitHub: ${failure.message}`;
+  }
+  files["item.json"] = JSON.stringify(thing, null, 1);
+  return shown;
+}
+
 /**
  * Collect what Claude reads for a job, and why it can't run without it, if so, with
- * the cuts that make it smaller when it doesn't fit its pack.
+ * the cuts that make it smaller when it doesn't fit its pack, and the repository of
+ * the thing of a text, to check out.
  */
 async function collect(job, { api, owner, read }) {
   const files = {};
   let error = "";
   let cuts = [];
+  let repo = "";
   if (job.kind === "text") {
     files["text.txt"] = job.text;
     if (job.reply !== "") {
@@ -624,7 +690,11 @@ async function collect(job, { api, owner, read }) {
     }
     // The thing whose topic the text came from, from a Worker with topics.
     if (job.item !== undefined) {
-      files["item.json"] = JSON.stringify(job.item, null, 1);
+      ({ cuts, repo } = await thingFiles(api, job.item, files));
+      // The answer may be a reply to someone, in the maintainer's voice.
+      if (job.item.kind === "contribution") {
+        files["voice.md"] = await read("voice.md");
+      }
     }
     // An answer without the state of the repositories is still an answer.
     files["github.json"] = JSON.stringify(
@@ -641,13 +711,7 @@ async function collect(job, { api, owner, read }) {
     // A draft without its thread is none: the pager hears why, and brings back
     // its button, instead of waiting for an answer that never comes.
     try {
-      const shown = await thread(api, job);
-      const write = () => {
-        files["thread.json"] = JSON.stringify(shown, null, 1);
-        return true;
-      };
-      write();
-      cuts = threadCuts(shown, write);
+      cuts = threadFile(await thread(api, job), files);
     } catch (failure) {
       if (!(failure instanceof GitHubError)) {
         throw failure;
@@ -656,16 +720,9 @@ async function collect(job, { api, owner, read }) {
     }
     files["voice.md"] = await read("voice.md");
   } else if (job.kind === "fix") {
-    const found = await failures(api, job);
-    const write = () => {
-      files["failures.json"] = JSON.stringify(found.entries, null, 1);
-      return true;
-    };
-    write();
-    Object.assign(files, found.logs);
-    cuts = fixCuts(found, files, write);
+    cuts = failuresFile(await failures(api, job), files);
   }
-  return { files, error, cuts };
+  return { files, error, cuts, repo };
 }
 
 /**
@@ -727,7 +784,7 @@ export async function prepare({
   const collected =
     why === ""
       ? await collect(job, { api, owner, read })
-      : { files: {}, error: why, cuts: [] };
+      : { files: {}, error: why, cuts: [], repo: "" };
   const { files, cuts } = collected;
   let { error } = collected;
   // A translation has no tool to read a file with: its task holds its notes, between
@@ -737,18 +794,21 @@ export async function prepare({
   files["task.md"] = task(job, Object.keys(files).sort(), data, workflows);
   files["rules.md"] = await read("rules.md");
   // The outputs name the job for the jobs after this one. The thing of a text is
-  // data for Claude alone; the item of a draft, a fix or a translation is the thing
-  // that its answer goes back to, so it stays. A translation reads no checkout: its
-  // notes are all that it needs.
+  // data for Claude alone, but its id, to which a reply that comes with the answer
+  // goes back (drafts); the item of a draft, a fix or a translation is the thing that
+  // its answer goes back to, so it stays. A translation reads no checkout: its notes
+  // are all that it needs.
   const { text: _text, reply: _reply, item, ...rest } = job;
   const named = job.kind === "text" ? rest : { ...rest, item };
   const translates = job.kind === "translate";
   const outputs = {
     job: JSON.stringify(named),
     kind: job.kind,
-    repo: translates ? "" : (job.repo ?? ""),
+    repo: translates ? "" : (job.repo ?? collected.repo),
     ...limits[job.kind],
-    schema: JSON.stringify(schema(job.kind, job.lines?.length)),
+    schema: JSON.stringify(
+      schema(job.kind, job.lines?.length, job.drafts !== undefined),
+    ),
     prompt: translates ? files["task.md"] : PROMPT,
     error,
   };

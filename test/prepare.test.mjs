@@ -236,7 +236,11 @@ describe("a free text", () => {
     );
     assert.deepEqual(job.item, item);
     assert.ok(names.includes("item.json"));
-    assert.deepEqual(JSON.parse(await file("item.json")), item);
+    // GitHub showed nothing of it here, which the answer may say (test/thing.test.mjs).
+    assert.deepEqual(JSON.parse(await file("item.json")), {
+      ...item,
+      unread: "it didn't come from GitHub: GitHub answered 404: Not Found",
+    });
     assert.match(await file("task.md"), /`data\/item.json` holds/);
     assert.deepEqual(JSON.parse(outputs.job), {
       kind: "text",

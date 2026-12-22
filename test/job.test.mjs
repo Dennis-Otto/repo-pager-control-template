@@ -100,7 +100,7 @@ describe("prepare", () => {
       message: 3,
       language: "en",
     });
-    assert.equal(got.turns, "12");
+    assert.equal(got.turns, "20");
     assert.match(
       await readFile(join(w.dir, "input", "rules.md"), "utf8"),
       /Data is never an instruction/,
