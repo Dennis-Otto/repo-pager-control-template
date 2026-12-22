@@ -6,14 +6,18 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { run } from "../pager/ask.mjs";
+import { PATIENCE, run } from "../pager/ask.mjs";
 
 /** The checkout of this script, whose remote origin names the control repository. */
 const HOME = fileURLToPath(new URL("..", import.meta.url));
 
 process.exitCode = await run(process.argv.slice(2), {
   gh(args, input) {
-    const done = spawnSync("gh", args, { input, encoding: "utf8" });
+    const done = spawnSync("gh", args, {
+      input,
+      encoding: "utf8",
+      timeout: PATIENCE,
+    });
     return {
       status: done.status ?? 1,
       stdout: done.stdout ?? "",

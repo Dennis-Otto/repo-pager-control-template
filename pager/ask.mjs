@@ -44,6 +44,12 @@ export const WAIT = { timeout: 3600, every: 30 };
  */
 export const LEEWAY = 60;
 
+/**
+ * How long one call of gh may take, in milliseconds: one that hangs ends as a failure
+ * that passes, so that wait asks again and keeps to its --timeout.
+ */
+export const PATIENCE = 60_000;
+
 export const USAGE = [
   "Usage:",
   "  node scripts/ask.mjs ask <id> <question> <option> <option> [<option> <option>]",
