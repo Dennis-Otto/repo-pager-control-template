@@ -216,6 +216,7 @@ function failure(stderr, status = 1) {
 
 // Failures that pass: of the network, of GitHub's servers, of a rate limit.
 const OFFLINE = failure("error connecting to api.github.com");
+const HUNG = failure("spawnSync gh ETIMEDOUT");
 const BAD_GATEWAY = failure("gh: Bad Gateway (HTTP 502)");
 const TOO_MANY = failure("gh: Too Many Requests (HTTP 429)");
 const TIMED_OUT = failure("gh: Request Timeout (HTTP 408)");
@@ -402,11 +403,12 @@ describe("the command line of an agent", () => {
       BAD_GATEWAY,
       RATE_LIMITED,
       TIMED_OUT,
+      HUNG,
       NONE,
       ANSWER,
     ]);
     assert.equal(await run(["wait", "merge-order", "--every", "5"], m.io), 0);
-    assert.deepEqual(m.slept, [5000, 5000, 5000, 5000, 5000]);
+    assert.deepEqual(m.slept, [5000, 5000, 5000, 5000, 5000, 5000]);
     assert.deepEqual(m.out, ['{"answer":"The pager"}']);
     assert.deepEqual(m.err, [
       "Couldn't read the answer to merge-order this time: gh: Bad Gateway (HTTP 502). Trying again every 5 s.",

@@ -145,6 +145,15 @@ describe("the events", () => {
     assert.equal(release.number, 30);
     assert.equal(release.version, "1.2.3");
     assert.equal(release.text.length, MAX.item);
+    // A failing workflow comes with its file, by which a proposal names it.
+    const path = ".github/workflows/docs.yml";
+    assert.equal(
+      read("pager-text", {
+        text: "Again, please",
+        thing: { ...thing, kind: "workflow", path },
+      }).item.path,
+      path,
+    );
   });
 
   it("answers a free text without a thing that doesn't check out", () => {
@@ -172,6 +181,9 @@ describe("the events", () => {
       { ...thing, number: "30" },
       { ...thing, version: 1 },
       { ...thing, version: "x".repeat(51) },
+      { ...thing, path: " " },
+      { ...thing, path: 5 },
+      { ...thing, path: "x".repeat(MAX.path + 1) },
       { ...thing, links: "u" },
       { ...thing, text: "  " },
       { ...thing, text: 5 },
@@ -455,8 +467,16 @@ describe("the schemas and the tasks", () => {
     assert.ok(!JSON.stringify(schema("fix").properties.title).includes("\\"));
     assert.equal(schema("fix").properties.rerun.type, "boolean");
     assert.ok(!schema("fix").required.includes("rerun"));
-    // The pager has 🔁 Rerun for an alarm, which free text may propose too.
-    assert.deepEqual(PROPOSABLE.rerun, ["alarm"]);
+    assert.deepEqual(
+      schema("text").properties.proposal.properties.kind.enum.toSorted(),
+      ["alarm", "alert", "contribution", "release", "workflow"],
+    );
+    // The pager has 🔁 Rerun for an alarm and a failing workflow, which free text may
+    // propose too, but neither 🛠 Start fix nor ⏰ Later for a workflow.
+    assert.deepEqual(PROPOSABLE.rerun, ["alarm", "workflow"]);
+    assert.ok(PROPOSABLE.ignore.includes("workflow"));
+    assert.ok(!PROPOSABLE.fix.includes("workflow"));
+    assert.ok(!PROPOSABLE.later.includes("workflow"));
     assert.equal(LIMITS.fix.tools, "Read,Grep,Glob,Edit,Write");
     assert.ok(!LIMITS.text.tools.includes("Edit"));
   });
@@ -686,6 +706,15 @@ describe("the schemas and the tasks", () => {
       /the topic of a thing of the pager, which `data\/item.json` holds/,
     );
     assert.match(topic, /- `data\/item.json`/);
+    // A workflow is a thing to propose only where its file is known, in its topic.
+    assert.match(topic, /- `rerun` on alarm\n/);
+    assert.doesNotMatch(text, /, workflow|a workflow the one/);
+    const item = { kind: "workflow", path: ".github/workflows/docs.yml" };
+    const failing = task({ kind: "text", language: "en", item }, ["item.json"]);
+    assert.match(failing, /- `rerun` on alarm, workflow\n/);
+    assert.match(failing, /- `ignore` on .*, workflow\n/);
+    assert.match(failing, /a workflow the one workflow of `data\/item.json`/);
+    assert.match(failing, /or the path of a workflow\./);
     const issue = task({ kind: "draft", repo: REPO, number: 3, pull: false }, [
       "thread.json",
     ]);
@@ -831,8 +860,32 @@ describe("the answer of Claude", () => {
       }).proposal,
       { action: "assistant", kind: "contribution", repo: REPO, number: 4 },
     );
+    const workflow = {
+      action: "rerun",
+      kind: "workflow",
+      repo: REPO,
+      path: ".github/workflows/docs.yml",
+    };
+    assert.deepEqual(
+      plan("text", { answer: "x", proposal: { ...workflow, number: 4 } })
+        .proposal,
+      workflow,
+    );
+    // The path is the workflow's alone: the pager refuses it for any other thing.
+    assert.deepEqual(
+      plan("text", { answer: "x", proposal: { ...workflow, kind: "alarm" } })
+        .proposal,
+      { action: "rerun", kind: "alarm", repo: REPO },
+    );
     const proposal = (value) => () =>
       plan("text", { answer: "x", proposal: value });
+    for (const path of [undefined, "", 5, "x".repeat(MAX.path + 1)]) {
+      refuses(proposal({ ...workflow, path }), /a workflow without its path/);
+    }
+    refuses(
+      proposal({ ...workflow, action: "later" }),
+      /later doesn't act on workflow/,
+    );
     refuses(
       proposal({ action: "send", kind: "contribution", repo: REPO }),
       /outside the allowlist/,
@@ -1095,6 +1148,16 @@ describe("the body for the pager", () => {
         action: "merge",
         target: { kind: "release", repo: REPO },
       },
+    );
+    const path = ".github/workflows/docs.yml";
+    assert.deepEqual(
+      body(text, {
+        plan: JSON.stringify({
+          answer: "Again?",
+          proposal: { action: "rerun", kind: "workflow", repo: REPO, path },
+        }),
+      }).target,
+      { kind: "workflow", repo: REPO, path },
     );
   });
 

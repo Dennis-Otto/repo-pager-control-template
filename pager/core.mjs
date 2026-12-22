@@ -225,15 +225,16 @@ export function limitsOf({ model = "", limits = "" } = {}) {
 /**
  * The longest text of the maintainer, the message that it answers, an answer, a
  * draft of a reply and the answer of a fix, and the most of the thing whose topic a
- * text came from: its message and its links. `note` is a note on a thing as a
- * whole: its message shows 500 characters, the line of what the run took included,
- * which comes on top.
+ * text came from: its message, its links and the file of a workflow. `note` is a
+ * note on a thing as a whole: its message shows 500 characters, the line of what the
+ * run took included, which comes on top.
  */
 export const MAX = {
   text: 4000,
   reply: 1000,
   item: 1500,
   links: 21,
+  path: 500,
   answer: 1500,
   draft: 3000,
   fix: 300,
@@ -244,17 +245,17 @@ export const MAX = {
 /**
  * The actions that an answer to free text may propose, and the kinds of thing each
  * acts on: the allowlist of the pager's buttons, without ✅ Send and ✏️ Edit,
- * which stay with the message that shows the draft. A fix proposes `rerun` alone,
- * for its own alarm.
+ * which stay with the message that shows the draft. A failing workflow has neither
+ * 🛠 Start fix nor ⏰ Later. A fix proposes `rerun` alone, for its own alarm.
  */
 export const PROPOSABLE = {
   merge: ["release"],
   assistant: ["contribution"],
   draft: ["contribution"],
   fix: ["alarm", "alert"],
-  rerun: ["alarm"],
+  rerun: ["alarm", "workflow"],
   later: ["contribution", "alarm", "alert", "release"],
-  ignore: ["contribution", "alarm", "alert", "release"],
+  ignore: ["contribution", "alarm", "alert", "release", "workflow"],
 };
 
 /**
@@ -413,18 +414,26 @@ function version(value) {
   );
 }
 
+/** Whether a value is the file of a workflow, such as .github/workflows/docs.yml. */
+function isPath(value) {
+  return (
+    typeof value === "string" && value.trim() !== "" && value.length <= MAX.path
+  );
+}
+
 /**
  * The thing of the pager whose topic a free text came from, as the Worker sends it:
- * its id, kind, repository and state, the number and the version where it has them,
- * its links to GitHub and its message as the maintainer sees it. It is context, so
- * one that doesn't check out is left out, and the text is answered without it, as
- * one from General is; a Worker before topics sends none.
+ * its id, kind, repository and state, the number, the version and the file of a
+ * failing workflow where it has them, its links to GitHub and its message as the
+ * maintainer sees it. It is context, so one that doesn't check out is left out, and
+ * the text is answered without it, as one from General is; a Worker before topics
+ * sends none.
  */
 function thingOf(value, owner) {
   if (typeof value !== "object" || value === null) {
     return undefined;
   }
-  const { id, kind, repo, state, number, links, text } = value;
+  const { id, kind, repo, state, number, path, links, text } = value;
   if (
     !(typeof id === "string" && ITEM.test(id)) ||
     !(typeof kind === "string" && WORD.test(kind)) ||
@@ -432,6 +441,7 @@ function thingOf(value, owner) {
     !owned(repo, owner) ||
     !count(number) ||
     !version(value.version) ||
+    !(path === undefined || isPath(path)) ||
     !Array.isArray(links) ||
     typeof text !== "string" ||
     text.trim() === ""
@@ -445,6 +455,7 @@ function thingOf(value, owner) {
     state,
     ...(number === undefined ? {} : { number }),
     ...(value.version === undefined ? {} : { version: value.version }),
+    ...(path === undefined ? {} : { path }),
     links: links
       .filter(
         (url) =>
@@ -653,13 +664,19 @@ export function schema(kind, count = 0) {
             "At most one action of the pager that their text asks for; the pager offers it with a Confirm button.",
           properties: {
             action: { enum: Object.keys(PROPOSABLE) },
-            kind: { enum: ["contribution", "alarm", "alert", "release"] },
+            kind: { enum: [...new Set(Object.values(PROPOSABLE).flat())] },
             repo: { type: "string", description: "owner/name" },
             number: {
               type: "integer",
               minimum: 1,
               description:
-                "The number of the issue or pull request of a contribution.",
+                "The number of the issue or pull request of a contribution, which always has it.",
+            },
+            path: {
+              type: "string",
+              maxLength: MAX.path,
+              description:
+                "The path of a workflow as data/item.json names it, which a proposal for a workflow always has.",
             },
           },
         },
@@ -799,12 +816,17 @@ export function task(job, files, data = "", workflows = false) {
     "",
   ];
   if (job.kind === "text") {
+    // Only the topic of a failing workflow names its file, which a proposal takes.
+    const failing = job.item?.path !== undefined;
     const actions = Object.entries(PROPOSABLE)
-      .map(([action, kinds]) => `- ${fence(action)} on ${kinds.join(", ")}`)
+      .map(([action, kinds]) => {
+        const named = kinds.filter((kind) => failing || kind !== "workflow");
+        return `- ${fence(action)} on ${named.join(", ")}`;
+      })
       .join("\n");
     return [
       ...head,
-      `The maintainer wrote a text to their pager on Telegram, in \`data/text.txt\`. If they answered a message of the pager, \`data/reply.txt\` holds that message: it says what their text is about.${files.includes("item.json") ? ' They wrote it in the topic of a thing of the pager, which `data/item.json` holds: its kind, repository, state and links, and its message as they see it. Their text is about that thing, so a short question such as "why?" asks about it, and a proposal for it names its kind and repository, and the number of a contribution.' : ""} \`data/github.json\` shows their repositories: the state of each default branch, the open pull requests and the open issues.`,
+      `The maintainer wrote a text to their pager on Telegram, in \`data/text.txt\`. If they answered a message of the pager, \`data/reply.txt\` holds that message: it says what their text is about.${files.includes("item.json") ? ' They wrote it in the topic of a thing of the pager, which `data/item.json` holds: its kind, repository, state and links, and its message as they see it. Their text is about that thing, so a short question such as "why?" asks about it, and a proposal for it names its kind and repository, and the number of a contribution or the path of a workflow.' : ""} \`data/github.json\` shows their repositories: the state of each default branch, the open pull requests and the open issues.`,
       "",
       `Answer them in ${spoken}, in a few sentences of plain text that read well on a phone, from what these files show. Say when they don't show enough to answer.`,
       "",
@@ -812,7 +834,7 @@ export function task(job, files, data = "", workflows = false) {
       "",
       actions,
       "",
-      "A contribution is an issue or a pull request of someone else, named with its repository and number; an alarm is what fails on the default branch of a repository, an alert its code-scanning alerts, a release its release pull request. The pager offers the action with a ✅ Confirm button, and nothing happens without their press.",
+      `A contribution is an issue or a pull request of someone else, named with its repository and number; an alarm is what fails on the default branch of a repository, an alert its code-scanning alerts, a release its release pull request${failing ? ", a workflow the one workflow of `data/item.json`, which fails on the default branch" : ""}. The pager offers the action with a ✅ Confirm button, and nothing happens without their press.`,
       "",
       "The files:",
       "",
@@ -906,16 +928,22 @@ function proposalOf(value, owner) {
     kinds.includes(value.kind),
     `${value.action} doesn't act on ${value.kind}`,
   );
-  const repo = repository(value.repo, owner);
-  if (value.kind !== "contribution") {
-    return { action: value.action, kind: value.kind, repo };
-  }
-  return {
+  const named = {
     action: value.action,
     kind: value.kind,
-    repo,
-    number: positive(value.number, "the number of the contribution"),
+    repo: repository(value.repo, owner),
   };
+  // The pager finds a contribution by its number, a workflow by its file, and every
+  // other thing by its repository alone.
+  if (value.kind === "contribution") {
+    const number = positive(value.number, "the number of the contribution");
+    return { ...named, number };
+  }
+  if (value.kind === "workflow") {
+    check(isPath(value.path), "it proposes a workflow without its path");
+    return { ...named, path: value.path };
+  }
+  return named;
 }
 
 /**
