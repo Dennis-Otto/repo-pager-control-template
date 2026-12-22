@@ -1,11 +1,12 @@
 name: Check the Claude token
 
-# Started by hand: proves that the secret CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`,
-# the maintainer's subscription, valid for a year) still works. It asks Claude for two words and
-# fails if they don't come back. Each run uses a tiny part of the weekly limit. Claude Code
-# comes from tools/claude-code/, whose package-lock.json pins it with its hash and
-# which Dependabot keeps current. The workflow Check the set-up (setup.yml) calls it on
-# the runner of the jobs of Claude, which proves that runner as well.
+# Started by hand: proves that the secret CLAUDE_CODE_OAUTH_TOKEN (from
+# `claude setup-token`, the maintainer's subscription, valid for a year) still works.
+# It asks Claude for two words and fails, with what Claude Code said, if they don't
+# come back. Each run uses a tiny part of the weekly limit. Claude Code comes from
+# tools/claude-code/, whose package-lock.json pins it with its hash and which
+# Dependabot keeps current. The workflow Check the set-up (setup.yml) calls it on the
+# runner of the jobs of Claude, which proves that runner as well.
 
 on:
   workflow_dispatch:
@@ -50,7 +51,12 @@ jobs:
             echo "::error::The secret CLAUDE_CODE_OAUTH_TOKEN is missing."
             exit 1
           fi
-          answer="$(tools/claude-code/node_modules/.bin/claude -p 'Reply with exactly these two words and nothing else: token works' --max-turns 1)"
+          # Claude Code says on its standard output why it failed, such as that the
+          # token expired or the limit of the week is reached.
+          if ! answer="$(tools/claude-code/node_modules/.bin/claude -p 'Reply with exactly these two words and nothing else: token works' --max-turns 1)"; then
+            echo "::error::Claude Code failed: ${answer//$'\n'/ }"
+            exit 1
+          fi
           echo "Claude answered: $answer"
           if [[ "${answer,,}" != *"token works"* ]]; then
             echo "::error::The token didn't get the expected answer."

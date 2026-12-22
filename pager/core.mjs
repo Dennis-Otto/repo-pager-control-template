@@ -19,15 +19,15 @@ export const EVENTS = {
 };
 
 /**
- * What a run of each kind of job may use of the maintainer's weekly limit, its tools, and
- * the model and the effort of Claude Code that it runs with, set here rather than
- * left to the default of the subscription, so that the footer of each answer names
- * what worked. A free text reads data that the job prepared and answers in a few
- * lines: Sonnet, the default of the subscription until now, at high effort. A
- * draft speaks for the maintainer to someone else: Opus at high effort. A fix changes code
- * that becomes a pull request: Opus at extra high effort. The variable PAGER_MODEL
- * may name another model for every kind, and PAGER_LIMITS another model, effort,
- * budget or turns for one kind, as limitsOf reads them.
+ * What a run of each kind of job may use of the maintainer's weekly limit, its
+ * tools, and the model and the effort of Claude Code that it runs with, set here
+ * rather than left to the default of the subscription, so that the footer of each
+ * answer names what worked. A free text reads data that the job prepared and
+ * answers in a few lines: Sonnet at high effort. A draft speaks for the maintainer
+ * to someone else: Opus at high effort. A fix changes code that becomes a pull
+ * request: Opus at extra high effort. The variable PAGER_MODEL may name another
+ * model for every kind, and PAGER_LIMITS another model, effort, budget or turns
+ * for one kind, as limitsOf reads them.
  *
  * The budget, --max-budget-usd, is what caps a run; the turns, --max-turns, only
  * stop a loop. The Claude Code action fails a run whose result counts more turns
@@ -223,8 +223,11 @@ export function limitsOf({ model = "", limits = "" } = {}) {
 }
 
 /**
- * The longest text of the maintainer, an answer, a reply and a note of a fix, and the most
- * of the thing whose topic a text came from: its message and its links.
+ * The longest text of the maintainer, the message that it answers, an answer, a
+ * draft of a reply and the answer of a fix, and the most of the thing whose topic a
+ * text came from: its message and its links. `note` is a note on a thing as a
+ * whole: its message shows 500 characters, the line of what the run took included,
+ * which comes on top.
  */
 export const MAX = {
   text: 4000,
@@ -234,6 +237,7 @@ export const MAX = {
   answer: 1500,
   draft: 3000,
   fix: 300,
+  note: 420,
   entries: 20,
 };
 
@@ -255,9 +259,10 @@ export const PROPOSABLE = {
 
 /**
  * The languages of the pager, as LANGUAGE of its Worker names them, with the words
- * of this repository for the maintainer in each: the name of the language for the task, and
- * the frame of an answer that didn't come to be. The reason inside it, the words of
- * a check, stays as the check says it.
+ * of this repository for the maintainer in each: the name of the language for the
+ * task, and the frame of an answer that didn't come to be. The reason inside it, the
+ * words of a check, stays as the check says it; `stops` words the limits at which
+ * Claude Code stops, by the subtype of its result, which has no words of its own.
  */
 export const TEXTS = {
   en: {
@@ -269,7 +274,17 @@ export const TEXTS = {
     pull: "The pull request",
     noPull: "No pull request",
     pullFailed: "its job failed",
+    unchanged: "But no file changed",
+    unprepared: "the job that prepares it failed",
     stopped: "Claude stopped",
+    stops: {
+      error_max_budget_usd:
+        "the run reached its budget, which PAGER_LIMITS can raise",
+      error_max_turns:
+        "the run reached its turns, which PAGER_LIMITS can raise",
+      error_max_structured_output_retries:
+        "no try of its answer had the form that the job asks for",
+    },
     cancelled: "the run was cancelled",
     failed: "the step of Claude failed",
   },
@@ -282,7 +297,17 @@ export const TEXTS = {
     pull: "Der Pull Request",
     noPull: "Kein Pull Request",
     pullFailed: "sein Job ist gescheitert",
+    unchanged: "Es hat sich aber keine Datei geändert",
+    unprepared: "der Job, der alles vorbereitet, ist gescheitert",
     stopped: "Claude hat abgebrochen",
+    stops: {
+      error_max_budget_usd:
+        "der Lauf hat sein Budget erreicht, das PAGER_LIMITS anheben kann",
+      error_max_turns:
+        "der Lauf hat seine Runden erreicht, die PAGER_LIMITS anheben kann",
+      error_max_structured_output_retries:
+        "kein Versuch seiner Antwort hatte die Form, die der Job verlangt",
+    },
     cancelled: "der Lauf wurde abgebrochen",
     failed: "der Schritt von Claude ist gescheitert",
   },
@@ -311,9 +336,14 @@ const NODE = /^[A-Za-z0-9_-]{1,100}$/;
 const NAME = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 /** A kind or a state of a thing of the pager, such as alarm or open. */
 const WORD = /^[a-z]{1,20}$/;
-const TITLE = new RegExp(
-  `^(${FIX_TYPES.join("|")})(\\([a-z0-9-]+\\))?: \\S.{2,90}$`,
-);
+/**
+ * The title of the pull request of a fix, a Conventional Commit, as a pattern of the
+ * schema, so that Claude Code hands a wrong one back to Claude instead of the job
+ * after it losing the fix. Without a backslash or a single quote, since the schema
+ * goes into a command line.
+ */
+const TITLE = `(?:${FIX_TYPES.join("|")})(?:[(][a-z0-9-]+[)])?: [^ ].{2,90}`;
+const TITLED = new RegExp(`^${TITLE}$`);
 
 /** An event that isn't a job of the pager, or one with wrong data. */
 export class Refusal extends Error {}
@@ -386,9 +416,9 @@ function version(value) {
 /**
  * The thing of the pager whose topic a free text came from, as the Worker sends it:
  * its id, kind, repository and state, the number and the version where it has them,
- * its links to GitHub and its message as the maintainer sees it. It is context, so one that
- * doesn't check out is left out, and the text is answered without it, as one from
- * General is; a Worker before topics sends none.
+ * its links to GitHub and its message as the maintainer sees it. It is context, so
+ * one that doesn't check out is left out, and the text is answered without it, as
+ * one from General is; a Worker before topics sends none.
  */
 function thingOf(value, owner) {
   if (typeof value !== "object" || value === null) {
@@ -693,8 +723,8 @@ export function schema(kind, count = 0) {
       title: {
         type: "string",
         maxLength: 256,
-        description:
-          "The title of the pull request, a Conventional Commit such as fix(ci): ...",
+        pattern: `^(?:${TITLE})?$`,
+        description: `The title of the pull request, a Conventional Commit such as fix(ci): ..., of the types ${FIX_TYPES.join(", ")}, with a scope of small letters, digits and dashes, if any, and at most 90 characters after the colon. Empty when you changed nothing.`,
       },
       body: {
         type: "string",
@@ -824,11 +854,12 @@ export function task(job, files, data = "", workflows = false) {
   }
   return [
     ...head,
-    `Something fails on the default branch of ${job.repo}, and the maintainer pressed 🛠 Start fix: \`data/failures.json\` names what fails. Each entry holds, where it has them, the run of GitHub Actions with the attempt that failed and, in \`latest\`, its newest attempt and the state of that; the text of an issue of the bot-health bot, which names such a run as well; the failed jobs, each with its log; and in \`unread\` why GitHub didn't show something, with its status. \`data/logs/\` holds the part of the log of each failed job that says why it failed: for each step with an \`##[error]\`, its command, its last error and its first ones, and the lines before them, with … where lines are left out. The repository is checked out in \`repo/\`, at the commit that fails.`,
+    `Something fails on the default branch of ${job.repo}, and the maintainer pressed 🛠 Start fix: \`data/failures.json\` names what fails. Each entry holds, where it has them, the run of GitHub Actions with the attempt that failed and, in \`latest\`, its newest attempt and the state of that; the text of an issue of the bot-health bot, which names such a run as well; the failed jobs, each with its log; and in \`unread\` why GitHub didn't show something, with its status. \`data/logs/\` holds the part of the log of each failed job that says why it failed: for each step with an \`##[error]\`, its command, its last error and its first ones, and the lines before them, with … where lines are left out. The repository is checked out in \`repo/\`, at the newest commit of its default branch, which may be newer than the run that failed.`,
     "",
     "Read the logs first: the lines before an error name its cause. Then:",
     "",
     "- **A newer attempt runs or passed:** the failure is already being retried, or it passed on retry. Change nothing and say so.",
+    "- **Fixed already:** the newest commit no longer has what failed. Change nothing, and say what fixed it.",
     "- **An outage of GitHub or of a download,** such as an HTTP status of 5xx (a 502, a 503 or a 504), a timeout, or a connection that failed, such as `error connecting to api.github.com`, where the commit didn't cause it: change nothing, name the error, and set `rerun` to true. The pager then offers its 🔁 Rerun button with your answer, which runs the failed jobs again.",
     "- **A cause in the repository:** fix it with the smallest change in `repo/` that a reviewer would accept: follow the AGENTS.md, CONTRIBUTING.md and the style of the repository, and add or change a test where the change is code. A file that the repository's `.copier-answers.yml` brings from its template, which `_src_path` there names, and that the `copier.yml` of that template doesn't skip, is fixed in the template, not here: then change nothing and say so.",
     workflows
@@ -926,7 +957,7 @@ export function readPlan(kind, raw, owner) {
   };
   if (plan.changed) {
     check(
-      typeof plan.title === "string" && TITLE.test(plan.title.trim()),
+      typeof plan.title === "string" && TITLED.test(plan.title.trim()),
       "the title of the fix isn't a Conventional Commit",
     );
     fix.title = plan.title.trim();
@@ -982,9 +1013,26 @@ function modelsOf(usage) {
 }
 
 /**
+ * Why a run of Claude ended without its answer, by its result, or "". A run that
+ * stopped at a limit or broke has a subtype such as error_max_turns, whatever its
+ * is_error says, and no text: a limit goes by that name, for `stops` of TEXTS, and
+ * anything else by the first of its errors.
+ */
+function errorOf({ subtype, is_error: failed, result, errors }) {
+  const stopped = typeof subtype === "string" && subtype.startsWith("error_");
+  if (!stopped && failed !== true) {
+    return "";
+  }
+  if (Object.hasOwn(TEXTS.en.stops, String(subtype))) {
+    return subtype;
+  }
+  return String(result ?? errors?.[0] ?? subtype ?? "").slice(0, 200);
+}
+
+/**
  * What a run of Claude took, from the execution file of the Claude Code action: its
  * last message, the result, counts the turns and the time, and names the models
- * with their tokens.
+ * with their tokens; and why it ended without its answer, if it did.
  */
 export function usageOf(execution) {
   let messages;
@@ -1009,34 +1057,52 @@ export function usageOf(execution) {
   if (models.length > 0) {
     usage.models = models;
   }
-  const error =
-    result.is_error === true
-      ? String(result.result ?? result.subtype ?? "").slice(0, 200)
-      : "";
-  return { usage, error };
+  return { usage, error: errorOf(result) };
 }
 
+/**
+ * Why no answer came to be: what the job prepare said, or that it didn't get so far
+ * (`unprepared`, its result), the refusal of the answer, why Claude stopped, or that
+ * its step failed.
+ */
 function why(outcome, say) {
   if (outcome.prepared) {
     return outcome.prepared;
+  }
+  if (outcome.unprepared) {
+    return outcome.unprepared === "cancelled" ? say.cancelled : say.unprepared;
   }
   if (outcome.refusal !== "") {
     return outcome.refusal;
   }
   if (outcome.error !== "") {
-    return `${say.stopped}: ${outcome.error}`;
+    const { stops } = say;
+    const words = Object.hasOwn(stops, outcome.error)
+      ? stops[outcome.error]
+      : outcome.error;
+    return `${say.stopped}: ${words}`;
   }
   return outcome.ask === "cancelled" ? say.cancelled : say.failed;
 }
 
 /**
+ * A note on a thing around Claude's answer, which gives way when the note is longer
+ * than the message of the thing shows: what comes after it, the link to the pull
+ * request or the reason why there is none and the run, stays whole.
+ */
+function noteOf(before, answer, after) {
+  const room = Math.max(MAX.note - before.length - after.length, 1);
+  const shown = answer.length > room ? `${answer.slice(0, room - 1)}…` : answer;
+  return `${before}${shown}${after}`;
+}
+
+/**
  * The body that goes back to the pager for a job and what came of it: an answer, a
  * proposal, a draft, a note on the thing or the end of a job that failed, which
- * brings its button back. The texts for a thing stay short: its message shows 500
- * characters of a note. The usage names the effort that the run had, which the job
- * prepare handed on, or else that of the kind in LIMITS, and an answer to a text of
- * the maintainer names its message, whose 👀 the pager turns into 👍, or into 😢
- * when no answer came to be.
+ * brings its button back. The texts for a thing stay short, as noteOf says. The
+ * usage names the effort that the run had, which the job prepare handed on, or else
+ * that of the kind in LIMITS, and an answer to a text of the maintainer names its
+ * message, whose 👀 the pager turns into 👍, or into 😢 when no answer came to be.
  */
 export function answerBody(job, outcome, owner, effort = "") {
   let plan = null;
@@ -1093,7 +1159,16 @@ export function answerBody(job, outcome, owner, effort = "") {
       text: `${say.noFix}: ${failure}`,
     });
   }
-  if (!plan.changed || outcome.changed !== true) {
+  if (plan.changed && outcome.changed !== true) {
+    // Such as when Claude Code refused every write: the answer alone would read as
+    // if the fix were made.
+    return body({
+      type: "failed",
+      item: job.item,
+      text: noteOf(`${say.noFix}: `, plan.answer, ` ${say.unchanged}. ${run}`),
+    });
+  }
+  if (!plan.changed) {
     // An outage of GitHub: the pager proposes 🔁 Rerun of the alarm with the answer.
     const rerun = plan.rerun && job.thing === "alarm";
     return body({
@@ -1107,13 +1182,17 @@ export function answerBody(job, outcome, owner, effort = "") {
     return body({
       type: "note",
       item: job.item,
-      text: `🛠 ${plan.answer} ${say.pull}: ${outcome.pull}`,
+      text: noteOf("🛠 ", plan.answer, ` ${say.pull}: ${outcome.pull}`),
     });
   }
   return body({
     type: "failed",
     item: job.item,
-    text: `🛠 ${plan.answer} ${say.noPull}: ${outcome.pullError || say.pullFailed}. ${run}`,
+    text: noteOf(
+      "🛠 ",
+      plan.answer,
+      ` ${say.noPull}: ${outcome.pullError || say.pullFailed}. ${run}`,
+    ),
   });
 }
 

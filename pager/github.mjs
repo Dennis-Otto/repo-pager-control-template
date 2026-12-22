@@ -10,6 +10,44 @@ export class GitHubError extends Error {
   }
 }
 
+/** How long one request may take, so that one that hangs leaves time for another try. */
+export const PATIENCE = 60_000;
+/** How often a request that only reads goes out in all. */
+const TRIES = 3;
+
+/** Whether a request only reads, so that it may go out again: a GET, or a query of GraphQL. */
+function reads({ method, body }) {
+  return (
+    method === "GET" ||
+    (method === "POST" && /^\{"query":"query\b/.test(String(body)))
+  );
+}
+
+/**
+ * A fetch that rides out what passes: a request that only reads goes out again, up
+ * to TRIES times in all, after a failure of the network, a request that hangs or an
+ * error of GitHub's servers, 2 and then 4 seconds later. One that writes goes out
+ * once, since it may have arrived. The last failure stays what it is.
+ */
+export function patient(fetcher, sleep) {
+  return async (url, init) => {
+    const send = () =>
+      fetcher(url, { ...init, signal: AbortSignal.timeout(PATIENCE) });
+    for (let attempt = 1; reads(init) && attempt < TRIES; attempt += 1) {
+      try {
+        const response = await send();
+        if (response.status < 500) {
+          return response;
+        }
+      } catch {
+        // The next try says what is wrong, if it still is.
+      }
+      await sleep(2000 * attempt);
+    }
+    return send();
+  };
+}
+
 export class GitHub {
   constructor(token, fetcher = fetch, base = "https://api.github.com") {
     this.token = token;

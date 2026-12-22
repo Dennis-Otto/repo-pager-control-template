@@ -42,13 +42,14 @@ import { relay } from "./agents.mjs";
 import {
   answerBody,
   Refusal,
+  readJob,
   readPlan,
   translationBody,
   usageOf,
 } from "./core.mjs";
 import { deliver } from "./deliver.mjs";
 import { DEPENDABOT, doctor, summaryOf as setupSummary } from "./doctor.mjs";
-import { GitHub } from "./github.mjs";
+import { GitHub, patient } from "./github.mjs";
 import { check, keepIssue, pagerReport, problemsOf } from "./health.mjs";
 import { patchOf } from "./pack.mjs";
 import { prepare } from "./prepare.mjs";
@@ -111,6 +112,41 @@ function owner(env) {
   return env.GITHUB_REPOSITORY_OWNER;
 }
 
+/** The API of GitHub with a token, whose reads ride out what passes. */
+function github(token, io) {
+  return new GitHub(token, patient(io.fetch, io.sleep));
+}
+
+/** The address of the pager and the secret that signs what goes there. */
+function pagerOf(env) {
+  return {
+    url: (env.PAGER_URL ?? "").trim(),
+    secret: env.PAGER_CONTROL_SECRET ?? "",
+  };
+}
+
+/** The event of the run, which the smoke tests replace with one of their own. */
+async function eventOf(env) {
+  // GitHub keeps GITHUB_* as they are, so theirs has names of its own.
+  const path = env.PAGER_EVENT_PATH || env.GITHUB_EVENT_PATH;
+  return {
+    eventName: env.PAGER_EVENT_NAME || env.GITHUB_EVENT_NAME,
+    event: JSON.parse(await readFile(path, "utf8")),
+  };
+}
+
+/**
+ * The job as the job prepare hands it on, or, when that ended before it could, the
+ * job of the event, so that the pager hears of it all the same.
+ */
+async function jobOf(env) {
+  if (env.JOB) {
+    return JSON.parse(env.JOB);
+  }
+  const { eventName, event } = await eventOf(env);
+  return readJob(eventName, event, owner(env));
+}
+
 /** The address of the run of the workflow, from GitHub's own variables. */
 function runOf(env) {
   return `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
@@ -126,8 +162,7 @@ async function send(env, io, heading, body) {
     `### ${heading}\n\n\`\`\`json\n${JSON.stringify(body, null, 2)}\n\`\`\`\n`,
   );
   const result = await deliver({
-    url: env.PAGER_URL ?? "",
-    secret: env.PAGER_CONTROL_SECRET ?? "",
+    ...pagerOf(env),
     body,
     fetcher: io.fetch,
     sleep: io.sleep,
@@ -140,14 +175,10 @@ async function send(env, io, heading, body) {
 
 const commands = {
   async prepare(env, io) {
-    // The smoke test names an event of its own: GitHub keeps GITHUB_* as they are.
-    const path = env.PAGER_EVENT_PATH || env.GITHUB_EVENT_PATH;
-    const event = JSON.parse(await readFile(path, "utf8"));
     const { outputs, settings } = await prepare({
-      eventName: env.PAGER_EVENT_NAME || env.GITHUB_EVENT_NAME,
-      event,
+      ...(await eventOf(env)),
       owner: owner(env),
-      api: new GitHub(env.GH_TOKEN, io.fetch),
+      api: github(env.GH_TOKEN, io),
       out: env.PAGER_INPUT,
       read: (name) => readFile(join(HERE, name), "utf8"),
       workflows: workflowsAllowed(env.PAGER_FIX_WORKFLOWS),
@@ -173,7 +204,7 @@ const commands = {
 
   access(env, io) {
     return checkAccess({
-      api: new GitHub(env.GH_TOKEN, io.fetch),
+      api: github(env.GH_TOKEN, io),
       repo: env.PAGER_SMOKE_REPOSITORY || SMOKE_REPOSITORY,
     });
   },
@@ -184,7 +215,7 @@ const commands = {
       /\.ya?ml$/.test(name),
     );
     return checkActions({
-      api: new GitHub(env.GH_TOKEN, io.fetch),
+      api: github(env.GH_TOKEN, io),
       workflows: await Promise.all(
         names.map((name) => readFile(join(folder, name), "utf8")),
       ),
@@ -222,6 +253,13 @@ const commands = {
   async "pull-request"(env, io) {
     const job = JSON.parse(env.JOB);
     const plan = readPlan(job.kind, env.PLAN, owner(env));
+    if (!plan.changed) {
+      // Such as a file in which Claude tried something and left it behind: its
+      // answer says why there is no fix, and has no title for a pull request.
+      const error = "Claude left a change, but says that it changed nothing";
+      await writeOutputs(env.GITHUB_OUTPUT, { url: "", error });
+      return `No pull request: ${error}.`;
+    }
     // The change comes in the outputs of the job of Claude, packed, as ask.yml says;
     // one that didn't come whole, or was too large to hand over, is none.
     const handed = patchOf(env);
@@ -237,7 +275,7 @@ const commands = {
       token: env.PAGER_FIX_TOKEN ?? "",
       runId: env.GITHUB_RUN_ID,
       patch: env.PAGER_PATCH,
-      api: new GitHub(env.PAGER_FIX_TOKEN, io.fetch),
+      api: github(env.PAGER_FIX_TOKEN, io),
       git: io.git,
       workflows: workflowsAllowed(env.PAGER_FIX_WORKFLOWS),
     });
@@ -246,7 +284,7 @@ const commands = {
   },
 
   async answer(env, io) {
-    const job = JSON.parse(env.JOB);
+    const job = await jobOf(env);
     const execution = await transcript(env.PAGER_TRANSCRIPT);
     const { usage, error } = usageOf(execution);
     // A write that Claude Code refused is a fix that Claude couldn't make: the run
@@ -267,6 +305,11 @@ const commands = {
       pullError: env.PULL_ERROR ?? "",
       run: env.RUN_URL,
       prepared: env.PREPARE_ERROR ?? "",
+      // Set only when the job prepare didn't end well: its failure or a cancel.
+      unprepared:
+        (env.PREPARE_RESULT ?? "success") === "success"
+          ? ""
+          : env.PREPARE_RESULT,
     };
     if (job.kind !== "translate") {
       const body = answerBody(job, outcome, owner(env), env.EFFORT ?? "");
@@ -292,26 +335,13 @@ const commands = {
   },
 
   async health(env, io) {
-    let result;
-    try {
-      result = await check({
-        url: env.PAGER_URL ?? "",
-        secret: env.PAGER_CONTROL_SECRET ?? "",
-        token: env.PAGER_FIX_TOKEN ?? "",
-        fetcher: io.fetch,
-        now: io.now,
-        sleep: io.sleep,
-      });
-    } catch (error) {
-      if (error instanceof Refusal) {
-        // The job issue names the problem; the pager didn't answer, so it can't.
-        await writeOutputs(env.GITHUB_OUTPUT, {
-          problems: JSON.stringify([error.message]),
-        });
-      }
-      throw error;
-    }
-    const { summary, problems, speaks } = result;
+    const { summary, problems, speaks } = await check({
+      ...pagerOf(env),
+      token: env.PAGER_FIX_TOKEN ?? "",
+      fetcher: io.fetch,
+      now: io.now,
+      sleep: io.sleep,
+    });
     await appendFile(env.GITHUB_STEP_SUMMARY, summary);
     await writeOutputs(env.GITHUB_OUTPUT, {
       problems: JSON.stringify(problems),
@@ -323,8 +353,7 @@ const commands = {
       // The pager answered, so it says the problems in the chat too; the issue of
       // the job issue stays the record, also when this doesn't arrive.
       const sent = await deliver({
-        url: env.PAGER_URL,
-        secret: env.PAGER_CONTROL_SECRET,
+        ...pagerOf(env),
         body: pagerReport(problems, runOf(env)),
         fetcher: io.fetch,
         sleep: io.sleep,
@@ -361,8 +390,7 @@ const commands = {
         PAGER_APP: text("PAGER_APP").trim() !== "",
         PAGER_FIX_TOKEN: text("PAGER_FIX_TOKEN") !== "",
       },
-      url: text("PAGER_URL").trim(),
-      secret: text("PAGER_CONTROL_SECRET"),
+      ...pagerOf(env),
       app: text("PAGER_APP").trim(),
       token: text("PAGER_FIX_TOKEN"),
       workflowToken: text("GH_TOKEN"),
@@ -396,7 +424,7 @@ const commands = {
     let kept;
     try {
       kept = await keepIssue({
-        api: new GitHub(env.GH_TOKEN, io.fetch),
+        api: github(env.GH_TOKEN, io),
         repo: env.GITHUB_REPOSITORY,
         failed,
         problems: problemsOf(env.HEALTH_PROBLEMS),
@@ -431,10 +459,7 @@ const commands = {
 
   async template(env, io) {
     const write = (env.PAGER_FIX_TOKEN ?? "") !== "";
-    const api = new GitHub(
-      write ? env.PAGER_FIX_TOKEN : env.GITHUB_TOKEN,
-      io.fetch,
-    );
+    const api = github(write ? env.PAGER_FIX_TOKEN : env.GITHUB_TOKEN, io);
     let result;
     try {
       result = await takeTemplate({ api, repo: env.GITHUB_REPOSITORY, write });
@@ -451,7 +476,7 @@ const commands = {
     if (result.merge && result.number !== undefined) {
       try {
         outcome = await settle({
-          api: new GitHub(env.GITHUB_TOKEN, io.fetch),
+          api: github(env.GITHUB_TOKEN, io),
           merger: api,
           repo: env.GITHUB_REPOSITORY,
           number: result.number,
@@ -491,8 +516,7 @@ const commands = {
       return `The pull request ${result.url} takes ${where}${already}.${settled}`;
     }
     const sent = await deliver({
-      url: env.PAGER_URL ?? "",
-      secret: env.PAGER_CONTROL_SECRET ?? "",
+      ...pagerOf(env),
       body: reportOf(result, env.PAGER_LANGUAGE, outcome),
       fetcher: io.fetch,
       sleep: io.sleep,

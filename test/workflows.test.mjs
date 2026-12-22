@@ -2,11 +2,12 @@
 // enforce on GitHub as well: only GitHub's own actions and those of ALLOWED of
 // pager/actions.mjs run, anthropics/claude-code-action and the oven-sh/setup-bun that
 // it runs, each pinned to a commit (the Actions policy of selected actions with
-// required SHA pinning, whose commands the README gives twice), every job gets contents: read at most, and the three exceptions: the
-// workflow Dependabot merges only a pull request of Dependabot, in the template alone,
-// the workflow Health keeps one issue of a failed check, the job prepare of the
-// workflow Pager reads today's runs of its own workflow for PAGER_DAILY_RUNS, and the
-// workflow Template reads the checks of its pull request for `merge`.
+// required SHA pinning, whose commands the README gives twice), and every job gets
+// contents: read at most, with four exceptions: the workflow Dependabot merges only a
+// pull request of Dependabot, in the template alone, the workflow Health keeps one
+// issue of a failed check, the job prepare of the workflow Pager reads today's runs of
+// its own workflow for PAGER_DAILY_RUNS, and the workflow Template reads the checks of
+// its pull request for `merge`.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -341,6 +342,15 @@ describe("the workflow Pager", () => {
     }
     // One job sends the answer, so that the pager gets one for the job.
     assert.equal(text.match(/run: node pager\/job\.mjs answer$/gm).length, 1);
+  });
+
+  it("answers the pager also when the job prepare failed or someone cancelled the run", () => {
+    const answer = jobOf("answer");
+    assert.match(answer, /^ {4}if: always\(\)$/m);
+    assert.match(
+      answer,
+      /^ {10}PREPARE_RESULT: \$\{\{ needs\.prepare\.result \}\}$/m,
+    );
   });
 });
 

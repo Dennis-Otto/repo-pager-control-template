@@ -9,7 +9,7 @@
 // off; while Telegram takes the bot, the pager says the problems in the chat as well.
 // No token goes into the log, the summary or the issue.
 import { PASSING, pause, Refusal, signature } from "./core.mjs";
-import { GitHub, GitHubError } from "./github.mjs";
+import { GitHub, GitHubError, PATIENCE } from "./github.mjs";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -119,9 +119,10 @@ function refusal(status, answer) {
 
 /**
  * Ask the pager for its health, signed, three times at most after a failure of the
- * network, of the Worker or a passing one of Cloudflare in front of it, such as its
- * rate limit, with the wait that a header Retry-After asks for. Returns its answer, or throws a refusal that says why
- * none came.
+ * network, a request that hangs, a failure of the Worker or a passing one of
+ * Cloudflare in front of it, such as its rate limit, with the wait that a header
+ * Retry-After asks for. Returns its answer, or throws a refusal that says why none
+ * came.
  */
 export async function askPager({
   url,
@@ -147,6 +148,7 @@ export async function askPager({
         method: "POST",
         headers: signature(secret, text, Math.floor(now() / 1000)),
         body: text,
+        signal: AbortSignal.timeout(PATIENCE),
       });
       const answer = await response.text();
       if (response.ok) {
@@ -184,7 +186,7 @@ export async function askPager({
 }
 
 /** The days left until a day, from now, as the pager counts them. */
-function daysUntil(day, now) {
+export function daysUntil(day, now) {
   return Math.ceil((Date.parse(`${day}T00:00:00Z`) - now) / DAY);
 }
 
@@ -270,7 +272,7 @@ export function summary(health, notes) {
     }),
   ];
   const table = rows
-    .map(([what, value]) => `| ${what} | ${value} |`)
+    .map(([what, value]) => `| ${what} | ${value.replaceAll("|", "\\|")} |`)
     .join("\n");
   const extra = notes.map((note) => `- ${note}\n`).join("");
   return `### The health of the pager\n\n| What | State |\n| --- | --- |\n${table}\n${extra === "" ? "" : `\n${extra}`}`;
@@ -278,7 +280,8 @@ export function summary(health, notes) {
 
 /**
  * The check: the day of PAGER_FIX_TOKEN, the health of the pager, and what is
- * wrong. Returns the summary and the problems, of which any fails the run.
+ * wrong. Returns the summary and the problems, of which any fails the run; without
+ * an answer of the pager, why none came is one of them, and there is no summary.
  */
 export async function check({ url, secret, token, fetcher, now, sleep }) {
   const fix = await fixToken(token, fetcher);
@@ -293,7 +296,19 @@ export async function check({ url, secret, token, fetcher, now, sleep }) {
     type: "health",
     ...("expires" in fix ? { tokens: { fix: fix.expires } } : {}),
   };
-  const health = await askPager({ url, secret, body, fetcher, now, sleep });
+  let health;
+  try {
+    health = await askPager({ url, secret, body, fetcher, now, sleep });
+  } catch (error) {
+    if (!(error instanceof Refusal)) {
+      throw error;
+    }
+    return {
+      summary: "",
+      problems: [...found, error.message],
+      speaks: false,
+    };
+  }
   found.push(...problems(health, now()));
   return {
     summary: summary(health, notes),

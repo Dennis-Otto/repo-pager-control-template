@@ -72,6 +72,15 @@ describe("an event of an agent", () => {
     assert.deepEqual(report({ text: "x".repeat(5000) }).text.length, 5000);
   });
 
+  it("carries as much of a long report as the pager shows, never more than GitHub takes", () => {
+    const { text } = report({ text: "ü\n".repeat(100_000) });
+    assert.equal(text.length, LIMITS.report);
+    assert.ok(LIMITS.report > 3000, "the pager cuts it itself, with its mark");
+    // GitHub refuses a client payload of 64 KB, of characters of three bytes too.
+    const payload = JSON.stringify({ text: "€".repeat(LIMITS.report) });
+    assert.ok(Buffer.byteLength(payload) < 64 * 1024);
+  });
+
   it("goes on only when the owner sent it", () => {
     const event = { action: "pager-ask", client_payload: ASKED };
     for (const sender of [
@@ -165,10 +174,10 @@ describe("an event of an agent", () => {
   });
 });
 
-/** A machine with a gh whose answers the test gives, and what it said. */
 /** The control repository of the checkout in these tests. */
 const REPOSITORY = "monalisa/repo-pager-control";
 
+/** A machine with a gh whose answers the test gives, and what it said. */
 function machine(answers = [], env = {}) {
   const calls = [];
   const out = [];
@@ -183,8 +192,7 @@ function machine(answers = [], env = {}) {
       });
       return answers.shift() ?? { status: 0, stdout: "", stderr: "" };
     },
-    origin: () => `https://github.com/${REPOSITORY}.git
-`,
+    origin: () => `https://github.com/${REPOSITORY}.git\n`,
     env,
     stdin: () => "From the standard input.\n",
     now: () => clock.now,
