@@ -369,7 +369,7 @@ describe("pull-request", () => {
         Buffer.from(
           {
             apply: "",
-            diff: ":100644 100644 a b M .github/workflows/ci.yml ",
+            diff: ":100644 100644 a b M\0.github/workflows/ci.yml\0",
           }[args[0]] ?? "on: push",
         );
       const env = {
@@ -410,6 +410,30 @@ describe("pull-request", () => {
     ]);
     assert.equal(await main("pull-request", { ...env, PLAN: "{}" }, w.io), 1);
     assert.equal(w.lines[1], "::error::the answer has no changed");
+  });
+
+  it("opens none for a change that Claude left behind and says it didn't make", async () => {
+    const net = new Net();
+    const w = await world(net);
+    w.io.git = () => assert.fail("nothing to apply");
+    const env = {
+      ...w.env,
+      JOB: JSON.stringify(job),
+      PLAN: JSON.stringify({
+        answer: "Flaky.",
+        changed: false,
+        title: "",
+        body: "",
+      }),
+      PAGER_FIX_TOKEN: "github_pat_test",
+      PAGER_PATCH: join(w.dir, "fix.patch"),
+      ...handedOver("diff"),
+    };
+    assert.equal(await main("pull-request", env, w.io), 0);
+    const why = "Claude left a change, but says that it changed nothing";
+    assert.deepEqual(w.lines, [`No pull request: ${why}.`]);
+    assert.deepEqual(outputs(await w.read("output")), { url: "", error: why });
+    assert.equal(net.calls.length, 0);
   });
 
   it("says why there is none for a change that was too large to hand over, or didn't come whole", async () => {
@@ -593,6 +617,72 @@ describe("answer", () => {
       annotation("error", "100% sure\r\n::stop-commands::x"),
       "::error::100%25 sure%0D%0A::stop-commands::x",
     );
+  });
+
+  it("tells the pager of a job whose preparation failed or was cancelled, by the event of the run", async () => {
+    const events = [
+      ["pager-text", { text: "Hi", message: 3, language: "de" }],
+      ["pager-draft", { item: ITEM, repo: REPO, number: 4, pull: false }],
+    ];
+    const bodies = [];
+    for (const [action, payload] of events) {
+      const net = new Net().on("POST", "/control", () => new Response("told"));
+      const w = await world(net);
+      const path = join(w.dir, "event.json");
+      await writeFile(
+        path,
+        JSON.stringify({ action, client_payload: payload }),
+      );
+      const { code } = await answer(w, {
+        // The outputs of a job that didn't end are empty.
+        JOB: "",
+        PLAN: "",
+        PREPARE_RESULT: action === "pager-text" ? "failure" : "cancelled",
+        ASK_RESULT: "skipped",
+        GITHUB_EVENT_NAME: "repository_dispatch",
+        GITHUB_EVENT_PATH: path,
+      });
+      assert.equal(code, 0);
+      bodies.push(net.calls[0].body);
+    }
+    const run =
+      "https://github.com/monalisa/repo-pager-control/actions/runs/77";
+    assert.deepEqual(bodies, [
+      {
+        type: "failed",
+        text: `❌ Keine Antwort: der Job, der alles vorbereitet, ist gescheitert. Der Lauf: ${run}`,
+        message: 3,
+      },
+      {
+        type: "failed",
+        item: ITEM,
+        text: `✍️ No draft: the run was cancelled. The run: ${run}`,
+      },
+    ]);
+  });
+
+  it("fails without a job for an event that names none", async () => {
+    const net = new Net();
+    const w = await world(net);
+    const path = join(w.dir, "event.json");
+    await writeFile(path, JSON.stringify({ action: "pager-text" }));
+    const { code } = await answer(w, {
+      JOB: undefined,
+      PREPARE_RESULT: "failure",
+      GITHUB_EVENT_NAME: "repository_dispatch",
+      GITHUB_EVENT_PATH: path,
+    });
+    assert.equal(code, 1);
+    assert.deepEqual(w.lines, ["::error::the text is missing"]);
+    assert.equal(net.calls.length, 0);
+  });
+
+  it("takes the job of prepare when it ended well", async () => {
+    const net = new Net().on("POST", "/control", () => new Response("drafted"));
+    const w = await world(net);
+    const { code } = await answer(w, { PREPARE_RESULT: "success" });
+    assert.equal(code, 0);
+    assert.equal(net.calls[0].body.type, "draft");
   });
 
   it("only shows the answer while the pager isn't set up", async () => {

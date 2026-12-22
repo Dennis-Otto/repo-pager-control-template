@@ -12,13 +12,12 @@ import { limitsOf, Refusal } from "./core.mjs";
 import { GitHub, GitHubError } from "./github.mjs";
 import {
   askPager,
+  daysUntil,
   expiryOf,
   problems as healthProblems,
   TOKEN_DAYS,
 } from "./health.mjs";
 import { SETTINGS, settingsOf, short } from "./template.mjs";
-
-const DAY = 24 * 60 * 60 * 1000;
 
 /** The file that a copy deletes, since the template keeps its actions current. */
 export const DEPENDABOT = ".github/dependabot.yml";
@@ -51,11 +50,6 @@ export const NEEDED = [
     how: 'make a fine-grained token for the repositories of the pager and this one, with Contents, Pull requests and Workflows read and write, and set it with gh secret set PAGER_FIX_TOKEN -R "$CONTROL"',
   },
 ];
-
-/** The days left until a day, from now, as the check Health counts them. */
-function daysUntil(day, now) {
-  return Math.ceil((Date.parse(`${day}T00:00:00Z`) - now) / DAY);
-}
 
 /** Each needed secret and variable: set, or how to set it. */
 function needed(set) {

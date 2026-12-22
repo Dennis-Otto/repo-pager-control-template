@@ -12,8 +12,9 @@ name: Pager
 # ask-again      the same job once more, on a new machine, when the data of the job
 #                or its checkout didn't reach the first try, before Claude ran
 # pull-request   a fix only: makes Claude's change a pull request, with PAGER_FIX_TOKEN
-# answer         checks Claude's answer and sends it to the pager; a translation
-#                that doesn't keep its notes sends nothing
+# answer         checks Claude's answer and sends it to the pager, or why there is
+#                none, also when prepare failed; a translation that doesn't keep
+#                its notes sends nothing
 #
 # Each job runs on its own machine, and the secrets that write never meet Claude.
 # The data of the job reaches ask and the change of a fix comes back as outputs and
@@ -220,8 +221,9 @@ jobs:
   answer:
     name: Answer the pager
     needs: [prepare, ask, ask-again, pull-request]
-    # Also when Claude failed: the pager then says why, and brings its button back.
-    if: always() && needs.prepare.result == 'success'
+    # Also when prepare or Claude failed, or someone cancelled the run: the pager then
+    # says why at once, and brings its button back.
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -243,6 +245,8 @@ jobs:
       - name: Send the answer to the pager, signed
         env:
           JOB: ${{ needs.prepare.outputs.job }}
+          # Without an output of prepare, the event of the run names the job.
+          PREPARE_RESULT: ${{ needs.prepare.result }}
           PREPARE_ERROR: ${{ needs.prepare.outputs.error }}
           EFFORT: ${{ needs.prepare.outputs.effort }}
           # The try that ran Claude: the second one, when the first missed its data.

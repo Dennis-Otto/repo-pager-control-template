@@ -1,7 +1,7 @@
 // The questions and reports of the maintainer's own agents, such as an orchestrator
-// that works through the night on their PC with gh signed in as them: what scripts/ask.mjs
-// sends as a repository dispatch, and what the workflow agents.yml forwards from it
-// to the pager, signed. The pager saves the answer to a question, a button or a
+// that works through the night on their PC with gh signed in as them: what
+// scripts/ask.mjs sends as a repository dispatch, and what the workflow agents.yml
+// forwards from it to the pager, signed. The pager saves the answer to a question, a button or a
 // text of the maintainer in its topic, on the branch pager-answers of this repository,
 // where the agent reads it with gh, and an agent takes back a question that it no
 // longer needs. Both sides check the limits of the pager, so a question that it
@@ -18,13 +18,18 @@ export const AGENT_EVENTS = {
 /** The branch of this repository on which the pager saves each answer. */
 export const ANSWERS = "pager-answers";
 
-/** The limits of the pager, in characters, and the number of options of a question. */
+/**
+ * The limits of the pager, in characters, and the number of options of a question.
+ * A report goes as far as `report`, more than the 3000 characters that the pager
+ * shows of it: GitHub refuses a repository dispatch of 64 KB.
+ */
 export const LIMITS = {
   question: 1000,
   option: 64,
   options: { least: 2, most: 4 },
   title: 100,
   reason: 500,
+  report: 10_000,
 };
 
 /** The id of a question, which names its answer: a file name of 1 to 64 characters. */
@@ -92,10 +97,15 @@ export function withdrawal(payload) {
   };
 }
 
-/** The report of a run for the pager: its text and, if any, a short title. */
+/**
+ * The report of a run for the pager: its text, cut where the pager no longer shows
+ * it, and, if any, a short title.
+ */
 export function report(payload) {
-  // The pager shows the first 3000 characters; it cuts a longer one.
-  const text = words(payload?.text, Number.POSITIVE_INFINITY, "the text");
+  const text = words(payload?.text, Number.POSITIVE_INFINITY, "the text").slice(
+    0,
+    LIMITS.report,
+  );
   const { title } = payload;
   if (title === undefined) {
     return { type: "report", text };

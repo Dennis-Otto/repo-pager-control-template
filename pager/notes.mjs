@@ -57,19 +57,22 @@ export function spans(text) {
   return text.match(/`[^`]+`/g) ?? [];
 }
 
+/** The marks behind a link, which are none of it, such as the comma of a sentence. */
+const MARKS = /["'),.:;!?»“”`]+$/;
+
 /**
- * The links of a line: a URL such as https://example.com/a, and each word that
- * Telegram links by itself, without the marks around it: a host such as
- * example.com/a, a mention such as @a_bot, a command such as /start, and an
+ * The links of a line, without the marks around them, as Telegram links them: a URL
+ * such as https://example.com/a, and each word that Telegram links by itself: a host
+ * such as example.com/a, a mention such as @a_bot, a command such as /start, and an
  * address of e-mail. German abbreviations such as z.B. or d.h. are none.
  */
 export function links(text) {
-  const urls = text.match(/\bhttps?:\/\/[^\s<>"'`]+/gi) ?? [];
+  const urls = (text.match(/\bhttps?:\/\/[^\s<>"'`]+/gi) ?? []).map((url) =>
+    url.replace(MARKS, ""),
+  );
   const words = text
     .split(/\s+/)
-    .map((word) =>
-      word.replace(/^["'(«„“`]+/, "").replace(/["'),.:;!?»“”`]+$/, ""),
-    )
+    .map((word) => word.replace(/^["'(«„“`]+/, "").replace(MARKS, ""))
     .filter(
       (word) =>
         !word.includes("://") &&

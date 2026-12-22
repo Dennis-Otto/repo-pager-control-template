@@ -3,6 +3,7 @@
 // Worker alone holds the token of the bot, keeps the state of each thing and shows
 // the answer in its message, escaped, with a button of its allowlist at most.
 import { PASSING, pause, signature } from "./core.mjs";
+import { PATIENCE } from "./github.mjs";
 
 /** What each refusal of the pager means, for the log of the run. */
 const REFUSALS = {
@@ -20,10 +21,11 @@ export function wait(milliseconds) {
 }
 
 /**
- * Send a body to the pager, again after a failure of the network, of the Worker or a
- * passing one of Cloudflare in front of it, such as its rate limit, with a new
- * signature each time and the wait that a header Retry-After asks for. Returns whether it arrived, whether a failure
- * should fail the run, and what to say in the log.
+ * Send a body to the pager, again after a failure of the network, a request that
+ * hangs, a failure of the Worker or a passing one of Cloudflare in front of it, such
+ * as its rate limit, with a new signature each time and the wait that a header
+ * Retry-After asks for. Returns whether it arrived, whether a failure should fail
+ * the run, and what to say in the log.
  */
 export async function deliver({
   url,
@@ -51,6 +53,7 @@ export async function deliver({
         method: "POST",
         headers: signature(secret, text, Math.floor(now() / 1000)),
         body: text,
+        signal: AbortSignal.timeout(PATIENCE),
       });
       const answer = (await response.text()).slice(0, 200);
       if (response.ok) {

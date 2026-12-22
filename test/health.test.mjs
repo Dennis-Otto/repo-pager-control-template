@@ -345,7 +345,7 @@ describe("the summary", () => {
       well({
         schedule: null,
         telegram: { ok: false, error: "Telegram getMe: Unauthorized" },
-        github: { ok: false, error: "GitHub answered 401: Bad JWT" },
+        github: { ok: false, error: "GitHub answered 401: Bad | JWT" },
       }),
       [],
     );
@@ -356,7 +356,7 @@ describe("the summary", () => {
     );
     assert.match(
       refusing,
-      /\| GitHub \| refuses: GitHub answered 401: Bad JWT \|/,
+      /\| GitHub \| refuses: GitHub answered 401: Bad \\\| JWT \|/,
     );
     assert.match(
       refusing,
@@ -408,6 +408,25 @@ describe("the check", () => {
     assert.match(result.problems[0], /GitHub refuses PAGER_FIX_TOKEN/);
     assert.match(result.problems[1], /never ran/);
     assert.deepEqual(net.to("/control")[0].body, { type: "health" });
+  });
+
+  it("keeps a refused PAGER_FIX_TOKEN when the pager doesn't answer either", async () => {
+    const net = new Net()
+      .on("GET", "/rate_limit", () => json({ message: "Bad credentials" }, 401))
+      .on("POST", "/control", () => new Response("Forbidden", { status: 403 }));
+    const result = await check({
+      url: "https://pager.example",
+      secret: "control-secret",
+      token: "fix-token",
+      fetcher: net.fetch,
+      now: () => NOW,
+      sleep: async () => undefined,
+    });
+    assert.equal(result.problems.length, 2);
+    assert.match(result.problems[0], /GitHub refuses PAGER_FIX_TOKEN/);
+    assert.match(result.problems[1], /refused the check with 403/);
+    assert.equal(result.summary, "");
+    assert.equal(result.speaks, false);
   });
 });
 
@@ -827,6 +846,7 @@ describe("the command health-issue", () => {
         fetch: () => {
           throw new TypeError("fetch failed");
         },
+        sleep: async () => undefined,
         log: (line) => lines.push(line),
       },
     );
@@ -856,10 +876,11 @@ describe("the command health-issue", () => {
           fetch: () => {
             throw new TypeError("fetch failed");
           },
+          sleep: async () => undefined,
           log: () => undefined,
         },
       ),
-      TypeError,
+      { name: "TypeError", message: "fetch failed" },
     );
   });
 });

@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { deliver, wait } from "../pager/deliver.mjs";
-import { GitHub, GitHubError } from "../pager/github.mjs";
+import { GitHub, GitHubError, PATIENCE, patient } from "../pager/github.mjs";
 import { json, Net } from "./fake.mjs";
 
 const URL = "https://pager.example.workers.dev/";
@@ -140,6 +140,26 @@ describe("the delivery to the pager", () => {
     assert.doesNotMatch(result.note, /SECRET/);
   });
 
+  it("gives each try a limit of its own, so that one that hangs leaves time for the next", async () => {
+    const signals = [];
+    const net = new Net().on("POST", "/control", () => new Response("said"));
+    const result = await send(net, {
+      fetcher: async (url, init) => {
+        signals.push(init.signal);
+        if (signals.length === 1) {
+          throw new DOMException("The operation timed out", "TimeoutError");
+        }
+        return net.fetch(url, init);
+      },
+    });
+    assert.equal(result.sent, true);
+    assert.equal(signals.length, 2);
+    assert.ok(signals.every((signal) => signal instanceof AbortSignal));
+    assert.notEqual(signals[0], signals[1]);
+    // Three tries that hang, and the waits between them, fit a job of five minutes.
+    assert.ok(3 * PATIENCE + 6000 < 4 * 60_000);
+  });
+
   it("waits for real between tries by default", async () => {
     const net = new Net().on(
       "POST",
@@ -157,6 +177,63 @@ describe("the delivery to the pager", () => {
     const started = Date.now();
     await wait(20);
     assert.ok(Date.now() - started >= 15);
+  });
+});
+
+describe("a fetch that rides out what passes", () => {
+  /** A client on a patient fetch, whose answers come one after the other. */
+  function client(...answers) {
+    const sleeps = [];
+    const calls = [];
+    const fetcher = async (_url, init) => {
+      calls.push(init);
+      const answer = answers.shift();
+      if (answer instanceof Error) {
+        throw answer;
+      }
+      return answer;
+    };
+    const sleep = async (milliseconds) => sleeps.push(milliseconds);
+    return { api: new GitHub("t", patient(fetcher, sleep)), calls, sleeps };
+  }
+  const down = () => json({ message: "Bad Gateway" }, 502);
+
+  it("reads again after a failure of the network or of GitHub's servers", async () => {
+    const got = client(new TypeError("fetch failed"), down(), json({ a: 1 }));
+    assert.deepEqual(await got.api.get("/thing"), { a: 1 });
+    assert.deepEqual(got.sleeps, [2000, 4000]);
+    assert.ok(got.calls.every(({ signal }) => signal instanceof AbortSignal));
+    const asked = client(down(), json({ data: { ok: true } }));
+    assert.deepEqual(await asked.api.graphql("query($a: Int) { ok }", {}), {
+      ok: true,
+    });
+    assert.equal(asked.calls.length, 2);
+  });
+
+  it("gives up after three tries with the last failure as it is", async () => {
+    const refused = client(down(), down(), down());
+    await assert.rejects(refused.api.get("/thing"), { status: 502 });
+    assert.equal(refused.calls.length, 3);
+    const offline = Array.from({ length: 3 }, () => new TypeError("offline"));
+    const broken = client(...offline);
+    await assert.rejects(broken.api.text("/log"), offline[2]);
+    assert.deepEqual(broken.sleeps, [2000, 4000]);
+  });
+
+  it("sends a write once, since it may have arrived, and takes a refusal at once", async () => {
+    const mutation = "mutation($input: X!) { y }";
+    for (const write of [
+      (api) => api.post("/pulls", {}),
+      (api) => api.graphql(mutation, {}),
+      (api) => api.request("DELETE", "/git/refs/heads/x"),
+    ]) {
+      const once = client(down(), json({}));
+      await assert.rejects(write(once.api), { status: 502 });
+      assert.equal(once.calls.length, 1);
+    }
+    const missing = client(json({ message: "Not Found" }, 404), json({}));
+    await assert.rejects(missing.api.get("/thing"), { status: 404 });
+    assert.equal(missing.calls.length, 1);
   });
 });
 

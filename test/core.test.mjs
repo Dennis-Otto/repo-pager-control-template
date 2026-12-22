@@ -450,12 +450,49 @@ describe("the schemas and the tasks", () => {
       schema("text").properties.proposal.properties.action.enum,
       Object.keys(PROPOSABLE),
     );
+    // The command line of the action takes no backslash out of the quotes, but a
+    // pattern without one is safe with every parser.
+    assert.ok(!JSON.stringify(schema("fix").properties.title).includes("\\"));
     assert.equal(schema("fix").properties.rerun.type, "boolean");
     assert.ok(!schema("fix").required.includes("rerun"));
     // The pager has 🔁 Rerun for an alarm, which free text may propose too.
     assert.deepEqual(PROPOSABLE.rerun, ["alarm"]);
     assert.equal(LIMITS.fix.tools, "Read,Grep,Glob,Edit,Write");
     assert.ok(!LIMITS.text.tools.includes("Edit"));
+  });
+
+  it("ask for a title of a fix that the check of the answer takes, so that a wrong one goes back to Claude", () => {
+    const pattern = new RegExp(schema("fix").properties.title.pattern, "u");
+    const takes = (title) => {
+      try {
+        readPlan(
+          "fix",
+          JSON.stringify({ answer: "x", changed: true, title, body: "b" }),
+          OWNER,
+        );
+        return true;
+      } catch (error) {
+        assert.match(error.message, /isn't a Conventional Commit/);
+        return false;
+      }
+    };
+    const titles = {
+      "fix: pin it": true,
+      "fix(ci-2): pin the tool": true,
+      [`docs: ${"x".repeat(91)}`]: true,
+      [`docs: ${"x".repeat(92)}`]: false,
+      "fix(CI): pin it": false,
+      "fix: ab": false,
+      "fix:  pin it": false,
+      "feature: pin it": false,
+      "Fix it": false,
+    };
+    for (const [title, good] of Object.entries(titles)) {
+      assert.equal(pattern.test(title), good, title);
+      assert.equal(takes(title), good, title);
+    }
+    // A fix without a change has no title.
+    assert.ok(pattern.test(""));
   });
 
   it("let a fix alone write without a yes, which nobody gives", () => {
@@ -708,6 +745,12 @@ describe("the schemas and the tasks", () => {
     );
     assert.match(fix, /Set `rerun` only for an outage, never for a failure/);
     assert.match(fix, /A newer attempt runs or passed/);
+    // The checkout is the newest commit, which may hold the fix already.
+    assert.match(
+      fix,
+      /at the newest commit of its default branch, which may be newer than the run that failed/,
+    );
+    assert.match(fix, /Fixed already:.*Change nothing, and say what fixed it/);
     assert.match(fix, /Never guess\./);
     assert.doesNotMatch(fix, /turns/);
     // What the CI runs isn't part of a fix, unless PAGER_FIX_WORKFLOWS allows it.
@@ -939,6 +982,25 @@ describe("the usage of a run", () => {
     }
   });
 
+  it("names the limit at which a run stopped, whatever its is_error says, and the first error of one that broke", () => {
+    const error = (fields) =>
+      usageOf(JSON.stringify([{ type: "result", ...fields }])).error;
+    for (const subtype of Object.keys(TEXTS.en.stops)) {
+      for (const is_error of [true, false]) {
+        const errors = ["Reached maximum budget ($0.5)"];
+        assert.equal(error({ subtype, is_error, errors }), subtype);
+      }
+    }
+    const broken = { subtype: "error_during_execution", is_error: false };
+    assert.equal(
+      error({ ...broken, errors: ["API Error: 529 Overloaded", "again"] }),
+      "API Error: 529 Overloaded",
+    );
+    assert.equal(error({ ...broken, errors: [] }), "error_during_execution");
+    assert.equal(error({ subtype: "success", is_error: false }), "");
+    assert.equal(error({ subtype: 5, is_error: true }), "5");
+  });
+
   it("names each model with every token that it read and wrote, the most first", () => {
     const tokens = (input, output, read, created) => ({
       inputTokens: input,
@@ -1162,10 +1224,11 @@ describe("the body for the pager", () => {
       body(fix, { plan: changed, changed: true }).text,
       `🛠 A pin. No pull request: its job failed. The run: ${RUN}`,
     );
+    // Claude says that it changed something, but every write was refused.
     assert.deepEqual(body(fix, { plan: changed, changed: false }), {
       type: "failed",
       item: ITEM,
-      text: "🛠 No fix: A pin.",
+      text: `🛠 No fix: A pin. But no file changed. The run: ${RUN}`,
     });
     const unchanged = JSON.stringify({
       answer: "Flaky.",
@@ -1178,6 +1241,37 @@ describe("the body for the pager", () => {
       "🛠 No fix: Flaky.",
     );
     assert.equal(body(fix, { ask: "failure" }).type, "failed");
+  });
+
+  it("shortens Claude's answer, not the reason or the run, when a note is longer than a message shows", () => {
+    const answer = "x".repeat(MAX.fix);
+    const plan = JSON.stringify({
+      answer,
+      changed: true,
+      title: "fix: pin it",
+      body: "b",
+    });
+    const reason = `the change touches what the CI runs: ${"y".repeat(100)}`;
+    const refused = body(fix, { plan, changed: true, pullError: reason }).text;
+    assert.equal(refused.length, MAX.note);
+    assert.ok(
+      refused.endsWith(`xx… No pull request: ${reason}. The run: ${RUN}`),
+    );
+    const unchanged = body(fix, { plan, changed: false }).text;
+    assert.ok(unchanged.endsWith(`But no file changed. The run: ${RUN}`));
+    assert.ok(unchanged.length <= MAX.note);
+    // An answer of its full length fits beside the link to its pull request.
+    const pull = `https://github.com/${"o".repeat(39)}/repository/pull/1234`;
+    assert.equal(
+      body(fix, { plan, changed: true, pull }).text,
+      `🛠 ${answer} The pull request: ${pull}`,
+    );
+    // A reason that takes all of the message leaves a mark of the answer.
+    const long = "z".repeat(MAX.note);
+    assert.match(
+      body(fix, { plan, changed: true, pullError: long }).text,
+      /^🛠 … No pull request: z+\. The run: /,
+    );
   });
 
   it("proposes 🔁 Rerun of an alarm when Claude found an outage", () => {
@@ -1202,6 +1296,37 @@ describe("the body for the pager", () => {
     );
     const unsure = outage.replace('"rerun":true', '"rerun":false');
     assert.ok(!("action" in body(alarm, { plan: unsure })));
+  });
+
+  it("words the limit at which Claude stopped, and says how to raise it", () => {
+    const stopped = (language, error) =>
+      body({ ...text, language }, { ask: "failure", error }).text;
+    assert.equal(
+      stopped("en", "error_max_budget_usd"),
+      `❌ No answer: Claude stopped: the run reached its budget, which PAGER_LIMITS can raise. The run: ${RUN}`,
+    );
+    assert.equal(
+      stopped("de", "error_max_turns"),
+      `❌ Keine Antwort: Claude hat abgebrochen: der Lauf hat seine Runden erreicht, die PAGER_LIMITS anheben kann. Der Lauf: ${RUN}`,
+    );
+    assert.deepEqual(Object.keys(TEXTS.de.stops), Object.keys(TEXTS.en.stops));
+  });
+
+  it("says that the job prepare failed or was cancelled, not the step of Claude, which never ran", () => {
+    const unprepared = (job, result) =>
+      body(job, { ask: "skipped", unprepared: result }).text;
+    assert.equal(
+      unprepared(draft, "failure"),
+      `✍️ No draft: the job that prepares it failed. The run: ${RUN}`,
+    );
+    assert.equal(
+      unprepared({ ...fix, language: "de" }, "failure"),
+      `🛠 Kein Fix: der Job, der alles vorbereitet, ist gescheitert. Der Lauf: ${RUN}`,
+    );
+    assert.equal(
+      unprepared(text, "cancelled"),
+      `❌ No answer: the run was cancelled. The run: ${RUN}`,
+    );
   });
 
   it("says why the job had no data for Claude", () => {
@@ -1249,7 +1374,7 @@ describe("the body for the pager", () => {
     );
     assert.equal(
       body(german(fix), { plan: changed, changed: false }).text,
-      "🛠 Kein Fix: Ein Pin.",
+      `🛠 Kein Fix: Ein Pin. Es hat sich aber keine Datei geändert. Der Lauf: ${RUN}`,
     );
     assert.equal(
       body(german(fix), { ask: "failure" }).text,

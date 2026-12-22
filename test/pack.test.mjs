@@ -4,12 +4,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
+
 import { schema } from "../pager/core.mjs";
 import {
   chunksOf,
@@ -21,35 +22,7 @@ import {
   sizeOf,
   tarOf,
 } from "../pager/pack.mjs";
-import { ROOT } from "./where.mjs";
-
-const ASK = readFileSync(join(ROOT, ".github/workflows/ask.yml"), "utf8");
-
-/** The script of a step of ask.yml, without its indent. */
-function scriptOf(name) {
-  const start = ASK.indexOf(`      - name: ${name}\n`);
-  assert.notEqual(start, -1, name);
-  const rest = ASK.slice(start).split("\n");
-  const at = rest.indexOf("        run: |");
-  assert.notEqual(at, -1, `${name} runs a script`);
-  const lines = [];
-  for (const line of rest.slice(at + 1)) {
-    if (line !== "" && !line.startsWith(" ".repeat(10))) {
-      break;
-    }
-    lines.push(line.slice(10));
-  }
-  return `${lines.join("\n")}\n`;
-}
-
-/**
- * The bash of the runner: Git's on Windows, where the bash of the path may be
- * that of WSL, and none where neither is.
- */
-const BASH =
-  process.platform === "win32"
-    ? ["C:/Program Files/Git/bin/bash.exe"].find((path) => existsSync(path))
-    : "bash";
+import { BASH, scriptOf } from "./script.mjs";
 
 /** Run a script in dir as a step does, with RUNNER_TEMP and GITHUB_OUTPUT there. */
 async function step(dir, script, env = {}) {
@@ -171,7 +144,7 @@ describe("a pack", () => {
 });
 
 describe("the data of a job in ask.yml", { skip: !BASH && "no bash" }, () => {
-  const script = scriptOf("Get the data of the job");
+  const script = scriptOf("ask.yml", "Get the data of the job");
 
   it("unpacks into data/ what the job prepare packed, over more than one output", async () => {
     const dir = await mkdtemp(join(tmpdir(), "pack-"));
@@ -211,7 +184,7 @@ describe("the data of a job in ask.yml", { skip: !BASH && "no bash" }, () => {
 });
 
 describe("the change of a fix in ask.yml", { skip: !BASH && "no bash" }, () => {
-  const script = scriptOf("Collect the change of the fix");
+  const script = scriptOf("ask.yml", "Collect the change of the fix");
 
   /** A checkout as ask.yml leaves it for Claude: its history apart, in RUNNER_TEMP. */
   async function checkout() {

@@ -49,10 +49,11 @@ describe("what a line of notes holds", () => {
       "`npm run lint`",
     ]);
     assert.deepEqual(spans("no span, one ` tick"), []);
-    assert.deepEqual(links('see https://a.example/x, and "http://b.example"'), [
-      "https://a.example/x,",
-      "http://b.example",
-    ]);
+    // Without the marks behind them, which Telegram doesn't link either.
+    assert.deepEqual(
+      links("see https://a.example/x, „http://b.example“ or (c.example/y)."),
+      ["https://a.example/x", "http://b.example", "c.example/y"],
+    );
     assert.deepEqual(links("none here"), []);
   });
 
@@ -121,6 +122,14 @@ describe("a translated line", () => {
     assert.equal(
       lost("see https://a.example/x", "siehe https://a.example/x"),
       "",
+    );
+    assert.equal(
+      lost("see https://a.example/x.", "siehe https://a.example/x, bitte"),
+      "",
+    );
+    assert.equal(
+      lost("see https://a.example/x.", "siehe https://a.example/x/evil, bitte"),
+      'adds the link "https://a.example/x/evil"',
     );
     assert.equal(
       lost("ask @a_bot about check.sh", "frag @a_bot zu check.sh"),

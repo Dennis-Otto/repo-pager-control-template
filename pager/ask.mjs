@@ -10,8 +10,8 @@
 // ask, withdraw and report send a repository dispatch to this repository, whose
 // workflow agents.yml forwards it to the pager; a report of - reads its text from
 // the standard input. answer prints the answer as JSON once the maintainer pressed
-// one of its buttons or wrote their own in its topic, and wait asks for it until it comes.
-// ask prints the time of its question, and --since with that time ignores an
+// one of its buttons or wrote their own in its topic, and wait asks for it until it
+// comes. ask prints the time of its question, and --since with that time ignores an
 // answer that is older, that of an earlier question with the same id. withdraw
 // takes back a question that the agent no longer needs, unless it has an answer.
 // An id is used once: ask refuses one that has an answer already. The exit code is
