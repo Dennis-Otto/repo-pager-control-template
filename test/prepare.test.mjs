@@ -22,8 +22,8 @@ import {
   prepare,
   READ,
   snapshot,
-  thread,
 } from "../pager/prepare.mjs";
+import { thread } from "../pager/thread.mjs";
 import { ITEM, json, Net, OWNER, REPO } from "./fake.mjs";
 
 const api = (net) => new GitHub("ghs_test", net.fetch);
@@ -376,6 +376,7 @@ describe("a draft", () => {
     assert.deepEqual(got.labels, ["bug", "question"]);
     assert.equal(got.comments.length, READ.comments);
     assert.equal(got.comments[0].body, "comment 10");
+    assert.deepEqual(got.omitted, { comments: 10 });
     assert.equal(got.comments.at(-1).author, null);
     assert.equal(got.pull, undefined);
     assert.equal(outputs.repo, REPO);
@@ -474,11 +475,18 @@ describe("a draft", () => {
       number: 12,
       pull: true,
     });
+    // Without GraphQL, the draft has the conversation and the changes all the same.
     assert.deepEqual(empty.pull, {
       head: null,
       base: null,
+      draft: false,
+      conflicts: null,
       additions: undefined,
       deletions: undefined,
+      unread:
+        "the reviews and the checks didn't come: GitHub answered 404: Not Found",
+      reviews: [],
+      threads: [],
       files: [],
     });
   });
@@ -848,6 +856,89 @@ describe("a fix", () => {
       none.calls.filter((call) => call.url.includes("/attempts/")).length,
       READ.attempts,
     );
+  });
+
+  it("reads the jobs that GitHub stopped at their time limit, the longest first, when none failed", async () => {
+    const cancelled = (id, minutes) => ({
+      id,
+      name: `job ${id}`,
+      conclusion: "cancelled",
+      started_at: "2026-12-01T10:00:00Z",
+      completed_at: `2026-12-01T10:${minutes}:00Z`,
+    });
+    const world = (first) =>
+      new Net()
+        .on("GET", "/actions/runs/5", () =>
+          json({
+            run_attempt: 3,
+            status: "completed",
+            conclusion: "cancelled",
+          }),
+        )
+        .on("GET", "/actions/runs/5/attempts/3/jobs?per_page=100", () =>
+          jobs(cancelled(31, "02"), cancelled(32, "30"), {
+            id: 33,
+            name: "lint",
+            conclusion: "success",
+          }),
+        )
+        .on("GET", "/actions/runs/5/attempts/2/jobs?per_page=100", () =>
+          jobs({ id: 21, conclusion: "cancelled" }),
+        )
+        .on("GET", "/actions/runs/5/attempts/1/jobs?per_page=100", () =>
+          jobs(...first),
+        )
+        .on("GET", /\/logs$/, () => new Response("log"));
+    const entries = [entry("A bot fails", "actions/runs/5")];
+    const found = await failures(api(world([])), { repo: REPO, entries });
+    const note =
+      "GitHub cancelled this job, at its time limit, by hand or for a newer run: its log ends where it stopped";
+    assert.equal(found.entries[0].run.attempt, 3);
+    assert.deepEqual(found.entries[0].jobs, [
+      { id: 32, name: "job 32", note, log: "logs/1-32.txt" },
+      { id: 31, name: "job 31", note, log: "logs/2-31.txt" },
+    ]);
+    // An attempt with a failed job says more than a rerun that was cancelled.
+    const older = await failures(api(world([failed(11, "test")])), {
+      repo: REPO,
+      entries,
+    });
+    assert.equal(older.entries[0].run.attempt, 1);
+    assert.deepEqual(older.entries[0].jobs, [
+      { id: 11, name: "test", log: "logs/1-11.txt" },
+    ]);
+    // A named attempt, whose job GitHub gives no name.
+    const named = await failures(api(world([])), {
+      repo: REPO,
+      entries: [entry("A bot fails", "actions/runs/5/attempts/2")],
+    });
+    assert.deepEqual(named.entries[0].jobs, [
+      { id: 21, name: null, note, log: "logs/1-21.txt" },
+    ]);
+  });
+
+  it("finds the failed job of a run on a further page of its jobs", async () => {
+    const passed = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      name: `leg ${index}`,
+      conclusion: "success",
+    }));
+    const net = new Net()
+      .on("GET", "/actions/runs/5", () => json({ run_attempt: 1 }))
+      .on("GET", "/actions/runs/5/attempts/1/jobs?per_page=100", () =>
+        jobs(...passed),
+      )
+      .on("GET", "/actions/runs/5/attempts/1/jobs?per_page=100&page=2", () =>
+        jobs(failed(101, "leg 100")),
+      )
+      .on("GET", /\/logs$/, () => new Response("log"));
+    const found = await failures(api(net), {
+      repo: REPO,
+      entries: [entry("The matrix", "actions/runs/5")],
+    });
+    assert.deepEqual(found.entries[0].jobs, [
+      { id: 101, name: "leg 100", log: "logs/1-101.txt" },
+    ]);
   });
 
   it("reads the failed jobs of the run that an issue of the bot-health bot names", async () => {
@@ -1536,7 +1627,8 @@ describe("the pack of the data of a job", () => {
     assert.equal(shown.body.length, READ.body + 1);
     assert.equal(shown.answering.body.length, READ.comment + 1);
     assert.equal(shown.comments.length, READ.comments);
-    assert.equal(shown.omitted, undefined);
+    // The pack leaves out nothing; the job read only the newest half of the comments.
+    assert.deepEqual(shown.omitted, { comments: READ.comments });
     // Each patch cut by READ ends with a …, besides its share of READ.patches.
     assert.ok(
       shown.pull.files.reduce((sum, file) => sum + file.patch.length, 0) >
@@ -1553,7 +1645,7 @@ describe("the pack of the data of a job", () => {
     assert.equal(shown.body.length, READ.body + 1);
     assert.equal(shown.answering.body.length, READ.comment + 1);
     assert.ok(shown.comments.length > 0);
-    assert.equal(shown.comments.length + shown.omitted.comments, READ.comments);
+    assert.equal(shown.comments.length + shown.omitted.comments, 100);
     assert.equal(
       shown.comments.at(-1).url,
       `https://github.com/${REPO}/issues/12#issuecomment-99`,

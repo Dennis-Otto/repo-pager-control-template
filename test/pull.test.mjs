@@ -246,6 +246,21 @@ describe("the pull request of a fix", () => {
     );
   });
 
+  it("names what git said of a patch that doesn't apply, not the command", async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "pager-pull-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    execFileSync("git", ["init", "-q", dir]);
+    const patch = join(dir, "fix.patch");
+    await writeFile(
+      patch,
+      "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    );
+    assert.equal(
+      (await world().open({ git: gitIn(dir), patch })).error,
+      "the change doesn't apply: error: a.txt: does not exist in index",
+    );
+  });
+
   it("refuses a change of what the CI runs, as long as PAGER_FIX_WORKFLOWS doesn't allow it", async () => {
     // The checks of the pull request run its workflows with the secrets of the
     // target repository before anyone has read it.

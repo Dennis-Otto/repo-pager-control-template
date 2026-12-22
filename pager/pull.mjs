@@ -109,6 +109,15 @@ function refused(error) {
 }
 
 /**
+ * What git said of a command that failed, on one line and not too long: the message of
+ * execFileSync begins with the whole command, which would leave no room for the reason.
+ */
+function saidBy(error) {
+  const said = String(error.stderr ?? "").trim() || String(error.message);
+  return said.replace(/\s*\n\s*/g, "; ").slice(0, 200);
+}
+
+/**
  * Open the pull request of a fix, with the `git` of the fresh checkout, which
  * returns bytes as that of `gitIn` does. Returns its address, or the reason why
  * there is none; it throws only on what isn't a refusal of git or GitHub. A change
@@ -131,9 +140,7 @@ export async function openPull({
   try {
     git(["apply", "--index", "--binary", "--whitespace=nowarn", patch]);
   } catch (error) {
-    return refused(
-      `the change doesn't apply: ${String(error.message).slice(0, 150)}`,
-    );
+    return refused(`the change doesn't apply: ${saidBy(error)}`);
   }
   const changes = changesOf(
     String(git(["diff", "--cached", "--raw", "-z", "--no-renames"])),

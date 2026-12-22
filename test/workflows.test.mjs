@@ -73,10 +73,13 @@ describe("the workflows of the template", {
   });
 
   it("are allowed by both pairs of commands of the README, the same for a copy and for the template", () => {
+    // A command goes on after a backslash at the end of its line.
     const commands = [
-      ...read("README.md").matchAll(
-        /^\s*gh api -X PUT "repos\/\$(?:CONTROL|REPO)\/actions\/permissions(.*)$/gm,
-      ),
+      ...read("README.md")
+        .replace(/ \\\n\s*/g, " ")
+        .matchAll(
+          /^\s*gh api -X PUT "repos\/\$(?:CONTROL|REPO)\/actions\/permissions(.*)$/gm,
+        ),
     ].map(([, rest]) => rest.trim());
     assert.equal(commands.length, 4, "a copy's pair and the template's pair");
     assert.deepEqual(commands.slice(0, 2), commands.slice(2));
@@ -454,12 +457,9 @@ describe("the workflow Check the set-up", () => {
     const runner = read(`${WORKFLOWS}/ask.yml`).match(
       /^ {4}runs-on: \$\{\{ (.+) \}\}$/m,
     )[1];
-    assert.match(
-      claude,
-      new RegExp(
-        `^ {6}runner: $\{{ ${runner.replace(/[.|()]/g, "$&")} }}$`,
-        "m",
-      ),
+    assert.ok(
+      claude.includes(`\n      runner: \${{ ${runner} }}\n`),
+      `the job claude asks on another runner than ${runner}`,
     );
     // By hand, Check the Claude token keeps its runner of every day.
     assert.match(
