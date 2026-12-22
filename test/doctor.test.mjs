@@ -153,7 +153,7 @@ describe("the check of the set-up", () => {
     assert.deepEqual(tuned.problems, []);
     assert.equal(
       stateOf(tuned.lines, "PAGER_MODEL and PAGER_LIMITS")[0],
-      "text claude-sonnet-5-5 at high, 0.50 dollars, 12 turns; draft claude-sonnet-5-5 at high, 1.00 dollars, 16 turns; fix claude-opus-5-5 at xhigh, 1.50 dollars, no limit of turns; translate claude-sonnet-5-5 at medium, 0.30 dollars, no limit of turns",
+      "text claude-sonnet-5-5 at high, 1.00 dollars, 20 turns; draft claude-sonnet-5-5 at high, 1.00 dollars, 16 turns; fix claude-opus-5-5 at xhigh, 1.50 dollars, no limit of turns; translate claude-sonnet-5-5 at medium, 0.30 dollars, no limit of turns",
     );
     const wrong = await check(network(), {
       limits: '{"fix": {"tools": "Bash"}}',

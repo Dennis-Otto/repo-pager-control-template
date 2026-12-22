@@ -162,7 +162,7 @@ The pager's Worker sends a [repository dispatch](https://docs.github.com/rest/re
 | --- | --- | --- | --- |
 | `pager-draft` | ✍️ **Draft a reply**, and a discussion or a comment on one as it comes | Reads the issue with its comments, the pull request with its comments, reviews, checks and changes, or the discussion with its last comments and their replies, and the repository, and drafts a reply in your voice ([`pager/voice.md`](pager/voice.md)), in the language of the thread | The draft, with ✅ **Send** and ✏️ **Edit** |
 | `pager-fix` | 🛠 **Start fix** | Reads why each job failed, in the attempt that failed, also for an issue of the bot-health bot, and fixes it in a checkout, or says why not: an outage of GitHub, a retry that runs already | A note with the pull request of the fix, or why there is none, with 🛠 **Start fix** again, in the topic of its thing; for an outage of GitHub, the proposal of 🔁 **Rerun** with a ✅ **Confirm** button |
-| `pager-text` | A text to the bot | Reads the text, the message of the pager that it answers, the thing whose topic it came from, and the state of your repositories | An answer, and at most one proposed action with a ✅ **Confirm** button |
+| `pager-text` | A text to the bot | Reads the text, the message of the pager that it answers, the thing whose topic it came from, as [below](#a-text-about-a-thing), and the state of your repositories | An answer, and at most one proposed action with a ✅ **Confirm** button, or a reply to the person of the thing with ✅ **Send** and ✏️ **Edit** |
 | `pager-translate` | The message of a release, when the pager speaks another language than English | Translates the notes of the release, with no tool at all: they come in its prompt | The message of the release, edited in place, with its notes in your language |
 
 **Discussions:** a draft of a discussion carries `discussion: true` and, when the reply answers a comment, `comment`, the id of that comment in GitHub's GraphQL API. The job reads the discussion, its last 50 comments and the last 20 replies of each through GraphQL, which alone has discussions, and the comment that the reply answers as `answering` of `data/thread.json`, also when it is older than those. The pager's GitHub App posts the reply that you send, in the thread of that comment. A discussion or a comment that is gone fails the job, which brings ✍️ **Draft a reply** back.
@@ -178,6 +178,20 @@ The pager's Worker sends a [repository dispatch](https://docs.github.com/rest/re
 Under each answer the pager shows on one line what the run took: the model, the effort and every token, with the share of each model when more than one worked. Your text gets a 👀 when it comes here, a 👍 when its answer reaches the pager and a 😢 when none came to be. A run by hand from the Actions tab, *Pager* with a text, is a free text too, to try it.
 
 **Language:** each event carries `language`, `LANGUAGE` of the pager's Worker: `en`, or `de`, and English when it has none; another value refuses the job. Claude answers you in it, in a free text and in the note of a fix, and the frame of an answer that didn't come to be follows it too, such as `❌ Keine Antwort: … Der Lauf: …`; the reason inside, the words of a check, stays as the check says it. A draft of a reply goes to someone else, so it keeps the language of its thread, and the title and the description of a fix's pull request are in English. A run by hand takes the language from its input `language`, English unless you choose German.
+
+### A text about a thing
+
+A text in the topic of a thing, such as *why?* or *what can I answer him?*, is about that thing. The pager names it with its links and sends no text of GitHub, so the job reads it there itself, with the read-only token of the workflow ([`pager/thing.mjs`](pager/thing.mjs)), as data:
+
+- **An issue, a pull request or a discussion:** its text, its newest comments and the one that the message of the pager is about, and of a pull request its reviews, its checks and its files, as a draft reads them.
+- **A release, or the pictures of a visual change:** the pull request, whose text is the notes of the release, with its checks and the names of its files.
+- **What fails on `main`,** an alarm or a workflow: each run with its failed jobs and the part of their logs that says why, as a fix reads them.
+- **An alert:** what the message of the pager says of it, since GitHub shows the alerts of a repository to nobody but its owner.
+- **A vulnerability report:** nothing. It is under embargo, and this job never reads it.
+
+The repository of the thing is checked out beside it, except for a vulnerability report. A private repository that the token doesn't reach leaves the answer without all this, and the answer says so.
+
+**A text that asks for a reply gets one:** the answer brings it ready to post, in the language of the person and in your voice, and the pager shows it as a draft of the thing, also when the thing is done, with ✅ **Send** and ✏️ **Edit**. A pager from before that finds the reply in the text of the answer.
 
 ## Questions and reports of your agents
 
@@ -225,6 +239,7 @@ some-command | node scripts/ask.mjs report -
 | `{"type": "draft", "item", "text"}` | A draft of a reply |
 | `{"type": "note", "item", "text"}` | A fix with its pull request |
 | `{"type": "note", "text", "message"}` | An answer to free text |
+| `{"type": "note", "text", "message", "reply": {"item", "text"}}` | An answer to free text with a reply to the person of its thing, which the pager shows as a draft with ✅ Send; only to a pager whose event says `drafts` |
 | `{"type": "proposal", "text", "action", "target": {"kind", "repo", "number"}, "message"}` | An answer to free text that proposes one action of the allowlist. The `target` has a `number` for a contribution alone, and the `path` of its file in place of it for a failing workflow |
 | `{"type": "failed", "text", "message"}` | Free text whose answer didn't come to be |
 | `{"type": "failed", "text"}` | The problems that the daily check *Health* found while the pager answered it and Telegram takes its bot, in the main view of the chat |
@@ -317,12 +332,12 @@ Each job is a run of Claude Code with your subscription and counts against the s
 
 | Job | Model | Effort | Tools of Claude | Turns | Budget |
 | --- | --- | --- | --- | --- | --- |
-| Free text | Sonnet 5.5 | high | Read, Grep, Glob | 12 | 0.50 |
+| Free text | Sonnet 5.5 | high | Read, Grep, Glob | 20 | 1.00 |
 | Draft | Opus 5.5 | high | Read, Grep, Glob | 16 | 1.00 |
 | Fix | Opus 5.5 | extra high (`xhigh`) | Read, Grep, Glob, Edit, Write | no limit | 3.00 |
 | Translation | Sonnet 5.5 | medium | none | no limit | 0.30 |
 
-A free text reads what the job prepared and answers in a few lines, so Sonnet does it well and spares the limit. A draft speaks for you to someone else, and a fix changes code that becomes a pull request: both take Opus, a fix at the deeper effort. The budget is what caps a run; the turns only stop a loop, so a fix, which reads the logs, the code and the tests of a change, runs without `--max-turns`: its budget and the 30 minutes of its job cap it. A translation turns a few lines into another language, which Sonnet does well at medium effort; with no tool, its only turns are the tries of its schema, so it has no limit of turns either.
+A free text reads what the job prepared, in the topic of a thing its thread or its logs and the repository too, and answers in a few lines, so Sonnet does it well and spares the limit. A draft speaks for you to someone else, and a fix changes code that becomes a pull request: both take Opus, a fix at the deeper effort. The budget is what caps a run; the turns only stop a loop, so a fix, which reads the logs, the code and the tests of a change, runs without `--max-turns`: its budget and the 30 minutes of its job cap it. A translation turns a few lines into another language, which Sonnet does well at medium effort; with no tool, its only turns are the tries of its schema, so it has no limit of turns either.
 
 **What bounds the runs:** the budget caps each run, not how many come. Two kinds start without a press of yours: every discussion of someone else in a repository that the pager watches, and every comment on one, gets its draft with Opus at once, and every release a translation while the pager speaks another language than English. On a busy repository, a wave of discussions could spend much of your week. `PAGER_DAILY_RUNS` caps those runs a day, and `PAGER_PAUSED` holds every job until you delete it; both are variables of this repository, in [Set it up](#set-it-up), and a held job tells the pager at once, so no button waits for the hour after which the pager gives up on a job.
 

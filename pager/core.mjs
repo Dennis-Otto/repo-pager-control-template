@@ -29,6 +29,9 @@ export const EVENTS = {
  * model for every kind, and PAGER_LIMITS another model, effort, budget or turns
  * for one kind, as limitsOf reads them.
  *
+ * A free text in the topic of a thing reads its thread, or the logs of what fails,
+ * and the repository, so it has the budget of a draft, and more turns.
+ *
  * The budget, --max-budget-usd, is what caps a run; the turns, --max-turns, only
  * stop a loop. The Claude Code action fails a run whose result counts more turns
  * than the limit, before it reads the answer, and the count can pass the limit: a
@@ -53,8 +56,8 @@ export const LIMITS = {
   text: {
     tools: "Read,Grep,Glob",
     mode: "",
-    turns: 12,
-    budget: "0.50",
+    turns: 20,
+    budget: "1.00",
     model: "claude-sonnet-5-5",
     effort: "high",
   },
@@ -427,7 +430,9 @@ function isPath(value) {
  * failing workflow where it has them, its links to GitHub and its message as the
  * maintainer sees it. It is context, so one that doesn't check out is left out, and
  * the text is answered without it, as one from General is; a Worker before topics
- * sends none.
+ * sends none. `drafts` says that the pager takes a reply to a contribution with the
+ * answer and shows it as a draft with ✅ Send; a pager from before that sends none, and
+ * finds the reply in the answer.
  */
 function thingOf(value, owner) {
   if (typeof value !== "object" || value === null) {
@@ -464,6 +469,13 @@ function thingOf(value, owner) {
       .slice(0, MAX.links),
     text: text.trim().slice(0, MAX.item),
   };
+}
+
+/** The thing to which a reply that comes with the answer to a text goes, if its pager takes one. */
+function draftsFor(thing, value) {
+  return thing?.kind === "contribution" && value.drafts === true
+    ? { drafts: thing.id }
+    : {};
 }
 
 function positive(value, what) {
@@ -608,6 +620,7 @@ export function readJob(eventName, event, owner) {
         message,
         reply,
         ...(thing === undefined ? {} : { item: thing }),
+        ...draftsFor(thing, payload.thing),
         language: spoken,
       };
     }
@@ -660,12 +673,22 @@ export function readJob(eventName, event, owner) {
   }
 }
 
+/** A reply to someone else, which the pager posts exactly as it is with ✅ Send. */
+const REPLY = {
+  type: "string",
+  minLength: 1,
+  maxLength: MAX.draft,
+  description:
+    "The reply in Markdown of GitHub, as the maintainer would post it.",
+};
+
 /**
- * The JSON schema of Claude's answer for each kind of job, and for a translation
- * the number of the lines of its notes. It goes into a command line in single
- * quotes, so it may hold none.
+ * The JSON schema of Claude's answer for each kind of job, for a translation the
+ * number of the lines of its notes, and for a free text whether it may bring a reply
+ * to the person of its thing. It goes into a command line in single quotes, so it may
+ * hold none.
  */
-export function schema(kind, count = 0) {
+export function schema(kind, count = 0, drafts = false) {
   if (kind === "text") {
     return {
       type: "object",
@@ -679,6 +702,14 @@ export function schema(kind, count = 0) {
           description:
             "The answer for the maintainer, in the language that the task names: short, plain text for a phone.",
         },
+        ...(drafts
+          ? {
+              reply: {
+                ...REPLY,
+                description: `Only when their text asks for a reply to the person of data/thread.json, or what to answer them. ${REPLY.description}`,
+              },
+            }
+          : {}),
         proposal: {
           type: "object",
           additionalProperties: false,
@@ -728,15 +759,7 @@ export function schema(kind, count = 0) {
       type: "object",
       additionalProperties: false,
       required: ["reply"],
-      properties: {
-        reply: {
-          type: "string",
-          minLength: 1,
-          maxLength: MAX.draft,
-          description:
-            "The reply in Markdown of GitHub, as the maintainer would post it.",
-        },
-      },
+      properties: { reply: REPLY },
     };
   }
   return {
@@ -820,6 +843,48 @@ function translation(job, data) {
   ].join("\n");
 }
 
+/** What a text in the topic of a thing is about, by the files of its job. */
+function aboutThing(files) {
+  if (!files.includes("item.json")) {
+    return "";
+  }
+  const parts = [
+    ' They wrote it in the topic of a thing of the pager, which `data/item.json` holds: its kind, repository, state and links, and its message as they see it. Their text is about that thing, so a short question such as "why?" asks about it, and a proposal for it names its kind and repository, and the number of a contribution or the path of a workflow.',
+  ];
+  if (files.includes("thread.json")) {
+    parts.push(
+      "`data/thread.json` holds it as GitHub shows it: its text, its newest comments and, of a pull request, its checks, its reviews and its files; the text of the pull request of a release is its notes. `answering`, where it is there, is the comment that the message of the pager is about, and `omitted` counts what the file leaves out.",
+    );
+  }
+  if (files.includes("failures.json")) {
+    parts.push(
+      "`data/failures.json` names what fails there: the runs, their failed jobs, each with the part of its log in `data/logs/` that says why it failed, and in `unread` what GitHub didn't show.",
+    );
+  }
+  parts.push(
+    "`unread` of `data/item.json`, where it is there, says why GitHub shows no more of it. If the repository is checked out in `repo/`, look things up there, such as the code or the README that the thing is about.",
+  );
+  return parts.join(" ");
+}
+
+/**
+ * How a text that asks for a reply to the person of a contribution gets one: as the
+ * draft that its pager takes, or in the answer to a pager that takes none.
+ */
+function replyTo(job, files) {
+  if (!files.includes("thread.json") || !files.includes("voice.md")) {
+    return [];
+  }
+  const where =
+    job.drafts === undefined
+      ? "write that reply out in `answer`, after one sentence of your own, so that they can copy it"
+      : "write that reply in `reply`, and in `answer` only what they should know about it, in a sentence or two, without repeating it: the pager shows the reply below your answer, with the buttons ✅ Send, which posts it exactly as it is, and ✏️ Edit";
+  return [
+    "",
+    `If their text asks for a reply to the person, or what to answer them, ${where}. It answers \`answering\` of \`data/thread.json\`, or else the thing itself: in the maintainer's name, as \`data/voice.md\` says, and in the language in which that person wrote. A comment that only says thank you gets a short, warm line, and no more. For any other text, bring no reply.`,
+  ];
+}
+
 /**
  * The task of a job, which Claude reads first, as the prompt points it there; a
  * translation gets it as its prompt, with its notes between the lines that data
@@ -849,9 +914,10 @@ export function task(job, files, data = "", workflows = false) {
       .join("\n");
     return [
       ...head,
-      `The maintainer wrote a text to their pager on Telegram, in \`data/text.txt\`. If they answered a message of the pager, \`data/reply.txt\` holds that message: it says what their text is about.${files.includes("item.json") ? ' They wrote it in the topic of a thing of the pager, which `data/item.json` holds: its kind, repository, state and links, and its message as they see it. Their text is about that thing, so a short question such as "why?" asks about it, and a proposal for it names its kind and repository, and the number of a contribution or the path of a workflow.' : ""} \`data/github.json\` shows their repositories: the state of each default branch, the open pull requests and the open issues.`,
+      `The maintainer wrote a text to their pager on Telegram, in \`data/text.txt\`. If they answered a message of the pager, \`data/reply.txt\` holds that message: it says what their text is about.${aboutThing(files)} \`data/github.json\` shows their repositories: the state of each default branch, the open pull requests and the open issues.`,
       "",
       `Answer them in ${spoken}, in a few sentences of plain text that read well on a phone, from what these files show. Say when they don't show enough to answer.`,
+      ...replyTo(job, files),
       "",
       "If their text asks for one of these actions of the pager, propose it in `proposal`, at most one, and only what they asked for:",
       "",
@@ -993,6 +1059,9 @@ export function readPlan(kind, raw, owner) {
     return {
       answer: shortText(plan.answer, MAX.answer, "answer"),
       proposal: proposalOf(plan.proposal, owner),
+      ...(plan.reply === undefined || plan.reply === null
+        ? {}
+        : { reply: shortText(plan.reply, MAX.draft, "reply") }),
     };
   }
   if (kind === "draft") {
@@ -1191,6 +1260,11 @@ export function answerBody(job, outcome, owner, effort = "") {
       body(job.message > 0 ? { ...fields, message: job.message } : fields);
     if (plan === null) {
       return answer({ type: "failed", text: `${say.noAnswer}: ${failure}` });
+    }
+    if (plan.reply !== undefined && job.drafts !== undefined) {
+      // The pager shows it below the answer, with ✅ Send and ✏️ Edit.
+      const reply = { item: job.drafts, text: plan.reply };
+      return answer({ type: "note", text: plan.answer, reply });
     }
     if (plan.proposal === undefined) {
       return answer({ type: "note", text: plan.answer });

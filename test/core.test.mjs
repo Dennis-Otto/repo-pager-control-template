@@ -1207,6 +1207,34 @@ describe("the body for the pager", () => {
     );
   });
 
+  it("brings a reply to the person of its thing where the pager takes one, instead of a proposal", () => {
+    const plan = JSON.stringify({
+      answer: "He only says thank you.",
+      reply: "Gern, viel Spaß damit!",
+      proposal: { action: "later", kind: "release", repo: REPO },
+    });
+    assert.deepEqual(body({ ...text, message: 500, drafts: ITEM }, { plan }), {
+      type: "note",
+      text: "He only says thank you.",
+      reply: { item: ITEM, text: "Gern, viel Spaß damit!" },
+      message: 500,
+    });
+    // A pager from before it gets the answer as ever.
+    assert.equal(body(text, { plan }).type, "proposal");
+    const none = '{"answer":"All green.","reply":null}';
+    assert.deepEqual(body({ ...text, drafts: ITEM }, { plan: none }), {
+      type: "note",
+      text: "All green.",
+    });
+    assert.match(
+      body(
+        { ...text, drafts: ITEM },
+        { plan: `{"answer":"x","reply":"${"x".repeat(MAX.draft + 1)}"}` },
+      ).text,
+      /the reply is longer than 3000 characters/,
+    );
+  });
+
   it("names the text of the maintainer that it answers, whose reaction the pager changes", () => {
     const asked = { kind: "text", message: 500 };
     assert.deepEqual(body(asked, { plan: '{"answer":"All green."}' }), {
