@@ -154,6 +154,15 @@ describe("the events", () => {
       }).item.path,
       path,
     );
+    // And with what its pager takes, which no other thing has.
+    const fixes = (kind, value) =>
+      read("pager-text", {
+        text: "Fix it",
+        thing: { ...thing, kind, path, fixes: value },
+      }).item.fixes;
+    assert.equal(fixes("workflow", true), true);
+    assert.equal(fixes("workflow", "yes"), undefined);
+    assert.equal(fixes("alarm", true), undefined);
   });
 
   it("answers a free text without a thing that doesn't check out", () => {
@@ -502,10 +511,10 @@ describe("the schemas and the tasks", () => {
       ["alarm", "alert", "contribution", "release", "workflow"],
     );
     // The pager has 🔁 Rerun for an alarm and a failing workflow, which free text may
-    // propose too, but neither 🛠 Start fix nor ⏰ Later for a workflow.
+    // propose too, and 🛠 Start fix, but no ⏰ Later for a workflow.
     assert.deepEqual(PROPOSABLE.rerun, ["alarm", "workflow"]);
     assert.ok(PROPOSABLE.ignore.includes("workflow"));
-    assert.ok(!PROPOSABLE.fix.includes("workflow"));
+    assert.ok(PROPOSABLE.fix.includes("workflow"));
     assert.ok(!PROPOSABLE.later.includes("workflow"));
     assert.equal(LIMITS.fix.tools, "Read,Grep,Glob,Edit,Write");
     assert.ok(!LIMITS.text.tools.includes("Edit"));
@@ -742,6 +751,14 @@ describe("the schemas and the tasks", () => {
     const item = { kind: "workflow", path: ".github/workflows/docs.yml" };
     const failing = task({ kind: "text", language: "en", item }, ["item.json"]);
     assert.match(failing, /- `rerun` on alarm, workflow\n/);
+    // 🛠 Start fix of a workflow only for a pager that says that it takes it.
+    assert.match(failing, /- `fix` on alarm, alert\n/);
+    assert.match(
+      task({ kind: "text", language: "en", item: { ...item, fixes: true } }, [
+        "item.json",
+      ]),
+      /- `fix` on alarm, alert, workflow\n/,
+    );
     assert.match(failing, /- `ignore` on .*, workflow\n/);
     assert.match(failing, /a workflow the one workflow of `data\/item.json`/);
     assert.match(failing, /or the path of a workflow\./);
@@ -1205,6 +1222,27 @@ describe("the body for the pager", () => {
       }).target,
       { kind: "workflow", repo: REPO, path },
     );
+  });
+
+  it("proposes 🛠 Start fix for a workflow only to a pager that takes it, and answers any other", () => {
+    const path = ".github/workflows/docs.yml";
+    const outcome = {
+      plan: JSON.stringify({
+        answer: "I can.",
+        proposal: { action: "fix", kind: "workflow", repo: REPO, path },
+      }),
+    };
+    const thing = { kind: "workflow", path };
+    const fixes = { ...text, item: { ...thing, fixes: true } };
+    assert.deepEqual(body(fixes, outcome).target, {
+      kind: "workflow",
+      repo: REPO,
+      path,
+    });
+    for (const job of [text, { ...text, item: thing }]) {
+      assert.equal(body(job, outcome).type, "note");
+      assert.equal(body(job, outcome).text, "I can.");
+    }
   });
 
   it("brings a reply to the person of its thing where the pager takes one, instead of a proposal", () => {

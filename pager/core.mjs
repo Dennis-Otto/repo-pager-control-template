@@ -248,14 +248,15 @@ export const MAX = {
 /**
  * The actions that an answer to free text may propose, and the kinds of thing each
  * acts on: the allowlist of the pager's buttons, without ✅ Send and ✏️ Edit,
- * which stay with the message that shows the draft. A failing workflow has neither
- * 🛠 Start fix nor ⏰ Later. A fix proposes `rerun` alone, for its own alarm.
+ * which stay with the message that shows the draft. A failing workflow has no ⏰
+ * Later, and 🛠 Start fix only where its pager says so (`fixes` of thingOf). A fix
+ * proposes `rerun` alone, for its own alarm.
  */
 export const PROPOSABLE = {
   merge: ["release"],
   assistant: ["contribution"],
   draft: ["contribution"],
-  fix: ["alarm", "alert"],
+  fix: ["alarm", "alert", "workflow"],
   rerun: ["alarm", "workflow"],
   later: ["contribution", "alarm", "alert", "release"],
   ignore: ["contribution", "alarm", "alert", "release", "workflow"],
@@ -432,7 +433,8 @@ function isPath(value) {
  * the text is answered without it, as one from General is; a Worker before topics
  * sends none. `drafts` says that the pager takes a reply to a contribution with the
  * answer and shows it as a draft with ✅ Send; a pager from before that sends none, and
- * finds the reply in the answer.
+ * finds the reply in the answer. `fixes` says that it takes a proposal of 🛠 Start fix for
+ * a failing workflow, which one from before that refuses with the whole answer.
  */
 function thingOf(value, owner) {
   if (typeof value !== "object" || value === null) {
@@ -461,6 +463,7 @@ function thingOf(value, owner) {
     ...(number === undefined ? {} : { number }),
     ...(value.version === undefined ? {} : { version: value.version }),
     ...(path === undefined ? {} : { path }),
+    ...(kind === "workflow" && value.fixes === true ? { fixes: true } : {}),
     links: links
       .filter(
         (url) =>
@@ -469,6 +472,11 @@ function thingOf(value, owner) {
       .slice(0, MAX.links),
     text: text.trim().slice(0, MAX.item),
   };
+}
+
+/** Whether the pager takes a proposal of 🛠 Start fix for the failing workflow of a text. */
+function takesFix(job) {
+  return job.item?.fixes === true;
 }
 
 /** The thing to which a reply that comes with the answer to a text goes, if its pager takes one. */
@@ -908,7 +916,11 @@ export function task(job, files, data = "", workflows = false) {
     const failing = job.item?.path !== undefined;
     const actions = Object.entries(PROPOSABLE)
       .map(([action, kinds]) => {
-        const named = kinds.filter((kind) => failing || kind !== "workflow");
+        const named = kinds.filter(
+          (kind) =>
+            kind !== "workflow" ||
+            (failing && (action !== "fix" || takesFix(job))),
+        );
         return `- ${fence(action)} on ${named.join(", ")}`;
       })
       .join("\n");
@@ -1270,6 +1282,10 @@ export function answerBody(job, outcome, owner, effort = "") {
       return answer({ type: "note", text: plan.answer });
     }
     const { action, ...target } = plan.proposal;
+    if (action === "fix" && target.kind === "workflow" && !takesFix(job)) {
+      // An older pager would refuse the proposal, and the answer with it.
+      return answer({ type: "note", text: plan.answer });
+    }
     return answer({ type: "proposal", text: plan.answer, action, target });
   }
   if (job.kind === "draft") {
