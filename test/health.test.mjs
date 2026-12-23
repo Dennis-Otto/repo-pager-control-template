@@ -18,6 +18,7 @@ import {
   ISSUE_TITLE,
   issueText,
   keepIssue,
+  missingNote,
   pagerReport,
   problems,
   problemsOf,
@@ -271,6 +272,12 @@ describe("the problems of the pager", () => {
         "GitHub refuses the app of the pager: GitHub answered 401: Bad JWT. Are GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY of the Worker still right?",
       ],
     );
+    // A bot that its owner blocked: its token is fine.
+    const error =
+      "Telegram sendChatAction: Forbidden: bot was blocked by the user";
+    assert.deepEqual(problems(well({ telegram: { ok: false, error } }), NOW), [
+      `The bot can't write into your chat: ${error}. Did you block it, or is TELEGRAM_CHAT_ID of the Worker that of another chat?`,
+    ]);
     const webhook = problems(
       well({
         telegram: {
@@ -310,6 +317,30 @@ describe("the problems of the pager", () => {
 });
 
 describe("the summary", () => {
+  it("notes what the GitHub App lacks, which fails no run", () => {
+    const lacking = well({
+      github: {
+        ok: true,
+        missing: {
+          url: "https://github.com/settings/apps/x/permissions",
+          permissions: ["Discussions: Read and write"],
+          events: ["Discussion"],
+          installations: [{ account: "octo-org", url: "x", permissions: [] }],
+        },
+      },
+    });
+    assert.deepEqual(problems(lacking, NOW), []);
+    assert.deepEqual(missingNote(lacking), [
+      "The GitHub App of the pager lacks the permission Discussions: Read and write, the event Discussion, a permission that octo-org hasn't accepted: `/status` in the chat links the page of each.",
+    ]);
+    for (const missing of [undefined, null, {}, { events: "x" }]) {
+      assert.deepEqual(
+        missingNote(well({ github: { ok: true, missing } })),
+        [],
+      );
+    }
+  });
+
   it("shows the health as a table, with the notes below it", () => {
     const text = summary(
       well({

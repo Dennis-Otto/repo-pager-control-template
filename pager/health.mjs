@@ -206,7 +206,11 @@ export function problems(health, now) {
   const { telegram, github } = health;
   if (telegram.ok !== true) {
     found.push(
-      `Telegram refuses the bot: ${telegram.error}. Is TELEGRAM_BOT_TOKEN of the Worker still valid?`,
+      // The pager asks for its token and for your chat: only the second fails when
+      // you blocked the bot, or when the chat id is that of another chat.
+      String(telegram.error).includes("sendChatAction")
+        ? `The bot can't write into your chat: ${telegram.error}. Did you block it, or is TELEGRAM_CHAT_ID of the Worker that of another chat?`
+        : `Telegram refuses the bot: ${telegram.error}. Is TELEGRAM_BOT_TOKEN of the Worker still valid?`,
     );
   } else {
     if (telegram.webhook !== true) {
@@ -240,6 +244,30 @@ export function problems(health, now) {
     }
   }
   return found;
+}
+
+/**
+ * What the GitHub App of the pager lacks for its version, as a note of the summary: no
+ * problem of the run, since the pager works without it and reminds of it in the chat.
+ */
+export function missingNote(health) {
+  const missing = health.github.missing;
+  if (typeof missing !== "object" || missing === null) {
+    return [];
+  }
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const lacks = [
+    ...list(missing.permissions).map((name) => `the permission ${name}`),
+    ...list(missing.events).map((name) => `the event ${name}`),
+    ...list(missing.installations).map(
+      (each) => `a permission that ${each?.account} hasn't accepted`,
+    ),
+  ];
+  return lacks.length === 0
+    ? []
+    : [
+        `The GitHub App of the pager lacks ${lacks.join(", ")}: \`/status\` in the chat links the page of each.`,
+      ];
 }
 
 /** The health as a table of the summary of the run. */
@@ -311,7 +339,7 @@ export async function check({ url, secret, token, fetcher, now, sleep }) {
   }
   found.push(...problems(health, now()));
   return {
-    summary: summary(health, notes),
+    summary: summary(health, [...notes, ...missingNote(health)]),
     problems: found,
     // Whether the pager can say the problems in the chat: not while Telegram
     // refuses its bot.
