@@ -75,13 +75,17 @@ export function shownFor(item, thread) {
 }
 
 /**
- * The entries of what fails in an alarm or a workflow, as the job of a fix names them
- * for failures() of pager/prepare.mjs, or null for another kind of thing. The labels
+ * The entries of what fails in an alarm or a workflow, or of the check that stops a
+ * release, whose links name its run after its pull request, as the job of a fix names
+ * them for failures() of pager/prepare.mjs, or null for a thing without any. The labels
  * are in the message of the thing, and the page of all runs says nothing by itself.
  */
 export function entriesOf(item) {
-  return FAILING.includes(item.kind)
-    ? item.links
+  const [, ...stopped] = item.links;
+  const links = item.kind === "release" ? stopped : item.links;
+  return FAILING.includes(item.kind) ||
+    (item.kind === "release" && links.length > 0)
+    ? links
         .filter(
           (url) =>
             url.startsWith(`https://github.com/${item.repo}/`) &&

@@ -228,8 +228,8 @@ export function limitsOf({ model = "", limits = "" } = {}) {
 /**
  * The longest text of the maintainer, the message that it answers, an answer, a
  * draft of a reply and the answer of a fix, and the most of the thing whose topic a
- * text came from: its message, its links and the file of a workflow. `note` is a
- * note on a thing as a whole: its message shows 500 characters, the line of what the
+ * text came from: its message, its links and the file of a workflow. `reason` is why a
+ * proposal of an answer doesn't fit. `note` is a note on a thing as a whole: its message shows 500 characters, the line of what the
  * run took included, which comes on top.
  */
 export const MAX = {
@@ -243,21 +243,25 @@ export const MAX = {
   fix: 300,
   note: 420,
   entries: 20,
+  reason: 200,
 };
 
 /**
  * The actions that an answer to free text may propose, and the kinds of thing each
  * acts on: the allowlist of the pager's buttons, without ✅ Send and ✏️ Edit,
  * which stay with the message that shows the draft. A failing workflow has no ⏰
- * Later, and 🛠 Start fix only where its pager says so (`fixes` of thingOf). A fix
- * proposes `rerun` alone, for its own alarm.
+ * Later. A pager from before 🛠 Start fix of a workflow, or before ✋ Hold back, 🔁 Rerun
+ * and 🛠 Start fix of a release, refuses such a proposal with the whole answer, so each
+ * goes only to one that says that it takes it, as takes() has it. A fix proposes `rerun`
+ * alone, for its own alarm.
  */
 export const PROPOSABLE = {
   merge: ["release"],
+  hold: ["release"],
   assistant: ["contribution"],
   draft: ["contribution"],
-  fix: ["alarm", "alert", "workflow"],
-  rerun: ["alarm", "workflow"],
+  fix: ["alarm", "alert", "workflow", "release"],
+  rerun: ["alarm", "workflow", "release"],
   later: ["contribution", "alarm", "alert", "release"],
   ignore: ["contribution", "alarm", "alert", "release", "workflow"],
 };
@@ -276,6 +280,7 @@ export const TEXTS = {
     noDraft: "✍️ No draft",
     noFix: "🛠 No fix",
     run: "The run",
+    noButton: "No button, since the answer names one that doesn't fit",
     pull: "The pull request",
     noPull: "No pull request",
     pullFailed: "its job failed",
@@ -299,6 +304,7 @@ export const TEXTS = {
     noDraft: "✍️ Kein Entwurf",
     noFix: "🛠 Kein Fix",
     run: "Der Lauf",
+    noButton: "Kein Knopf, weil die Antwort einen nennt, der nicht passt",
     pull: "Der Pull Request",
     noPull: "Kein Pull Request",
     pullFailed: "sein Job ist gescheitert",
@@ -431,10 +437,7 @@ function isPath(value) {
  * failing workflow where it has them, its links to GitHub and its message as the
  * maintainer sees it. It is context, so one that doesn't check out is left out, and
  * the text is answered without it, as one from General is; a Worker before topics
- * sends none. `drafts` says that the pager takes a reply to a contribution with the
- * answer and shows it as a draft with ✅ Send; a pager from before that sends none, and
- * finds the reply in the answer. `fixes` says that it takes a proposal of 🛠 Start fix for
- * a failing workflow, which one from before that refuses with the whole answer.
+ * sends none.
  */
 function thingOf(value, owner) {
   if (typeof value !== "object" || value === null) {
@@ -463,7 +466,6 @@ function thingOf(value, owner) {
     ...(number === undefined ? {} : { number }),
     ...(value.version === undefined ? {} : { version: value.version }),
     ...(path === undefined ? {} : { path }),
-    ...(kind === "workflow" && value.fixes === true ? { fixes: true } : {}),
     links: links
       .filter(
         (url) =>
@@ -474,16 +476,35 @@ function thingOf(value, owner) {
   };
 }
 
-/** Whether the pager takes a proposal of 🛠 Start fix for the failing workflow of a text. */
-function takesFix(job) {
-  return job.item?.fixes === true;
+/**
+ * What the pager of a text takes, which one from before it doesn't say: `drafts`, the
+ * thing to which a reply that comes with the answer goes, which it shows as a draft with
+ * ✅ Send; `fixes`, a proposal of 🛠 Start fix for the failing workflow of the text; and
+ * `releases`, one of ✋ Hold back, 🔁 Rerun or 🛠 Start fix for a release. They are fields
+ * of the job and not of its thing, which only the job of Claude gets, since the job that
+ * sends the answer asks for them.
+ */
+function takenBy(thing, payload) {
+  const said = (field) => payload.thing?.[field] === true;
+  return {
+    ...(thing?.kind === "contribution" && said("drafts")
+      ? { drafts: thing.id }
+      : {}),
+    ...(thing?.kind === "workflow" && said("fixes") ? { fixes: true } : {}),
+    ...(payload.releases === true ? { releases: true } : {}),
+  };
 }
 
-/** The thing to which a reply that comes with the answer to a text goes, if its pager takes one. */
-function draftsFor(thing, value) {
-  return thing?.kind === "contribution" && value.drafts === true
-    ? { drafts: thing.id }
-    : {};
+/** Whether the pager of a text takes a proposal of an action for a kind of thing. */
+function takes(job, action, kind) {
+  if (kind === "workflow") {
+    return action !== "fix" || job.fixes === true;
+  }
+  return (
+    kind !== "release" ||
+    !["hold", "rerun", "fix"].includes(action) ||
+    job.releases === true
+  );
 }
 
 function positive(value, what) {
@@ -628,7 +649,7 @@ export function readJob(eventName, event, owner) {
         message,
         reply,
         ...(thing === undefined ? {} : { item: thing }),
-        ...draftsFor(thing, payload.thing),
+        ...takenBy(thing, payload),
         language: spoken,
       };
     }
@@ -645,6 +666,10 @@ export function readJob(eventName, event, owner) {
         ...discussionOf(payload),
         ...issueCommentOf(payload),
         ...reviewOf(payload),
+        // The pager posts the reply to a comment in the code into its thread.
+        ...(payload.reviewComment !== undefined && payload.inThread === true
+          ? { inThread: true }
+          : {}),
         language: spoken,
       };
     }
@@ -915,15 +940,20 @@ export function task(job, files, data = "", workflows = false) {
     // Only the topic of a failing workflow names its file, which a proposal takes.
     const failing = job.item?.path !== undefined;
     const actions = Object.entries(PROPOSABLE)
-      .map(([action, kinds]) => {
+      .flatMap(([action, kinds]) => {
         const named = kinds.filter(
           (kind) =>
-            kind !== "workflow" ||
-            (failing && (action !== "fix" || takesFix(job))),
+            (kind !== "workflow" || failing) && takes(job, action, kind),
         );
-        return `- ${fence(action)} on ${named.join(", ")}`;
+        return named.length === 0
+          ? []
+          : [`- ${fence(action)} on ${named.join(", ")}`];
       })
       .join("\n");
+    const onRelease =
+      job.releases === true
+        ? " On a release, `merge` lets it go out, also one whose checks still wait, `hold` takes back one that is on its way, and `rerun` and `fix` are for one that a check stopped, whose state is stopped."
+        : "";
     return [
       ...head,
       `The maintainer wrote a text to their pager on Telegram, in \`data/text.txt\`. If they answered a message of the pager, \`data/reply.txt\` holds that message: it says what their text is about.${aboutThing(files)} \`data/github.json\` shows their repositories: the state of each default branch, the open pull requests and the open issues.`,
@@ -935,7 +965,7 @@ export function task(job, files, data = "", workflows = false) {
       "",
       actions,
       "",
-      `A contribution is an issue or a pull request of someone else, named with its repository and number; an alarm is what fails on the default branch of a repository, an alert its code-scanning alerts, a release its release pull request${failing ? ", a workflow the one workflow of `data/item.json`, which fails on the default branch" : ""}. The pager offers the action with a ✅ Confirm button, and nothing happens without their press.`,
+      `A contribution is an issue or a pull request of someone else, named with its repository and number; an alarm is what fails on the default branch of a repository, an alert its code-scanning alerts, a release its release pull request${failing ? ", a workflow the one workflow of `data/item.json`, which fails on the default branch" : ""}.${onRelease} The pager offers the action with a ✅ Confirm button, and nothing happens without their press.`,
       "",
       "The files:",
       "",
@@ -965,10 +995,13 @@ export function task(job, files, data = "", workflows = false) {
       ["review", "review"],
       ["reviewComment", "comment in the code"],
     ].find(([field]) => job[field] !== undefined)?.[1];
+    const goes = job.inThread
+      ? "goes into the thread of that comment, below the line that it is about"
+      : `goes below the ${what} as a comment of its own${job.pull ? ", so name the file or quote the words where it answers a point of the code" : ""}`;
     const answering =
       answered === undefined
         ? ""
-        : ` The reply answers the newest ${answered} of someone else, which \`answering\` of that file holds unless it was deleted, and goes below the ${what} as a comment of its own${job.pull ? ", so name the file or quote the words where it answers a point of the code" : ""}.`;
+        : ` The reply answers the newest ${answered} of someone else, which \`answering\` of that file holds unless it was deleted, and ${goes}.`;
     return [
       ...head,
       `Draft a reply in the maintainer's name to the ${what} ${job.repo}#${job.number}, someone else's contribution: \`data/thread.json\` holds it with its comments${job.pull ? ", and in `pull` the state of its checks, its reviews, the threads in its code and the changed files" : ""}; \`omitted\`, where it is there, counts the ones that it leaves out.${answering} The repository is checked out in \`repo/\`; look things up there, such as the code that the ${what} is about, its README and CONTRIBUTING.md.`,
@@ -1053,6 +1086,21 @@ function proposalOf(value, owner) {
 }
 
 /**
+ * The proposal of an answer to a text, or why it has none: one that doesn't fit, such as
+ * 🔀 Merge of an issue, costs its button and not the answer, which took a run of Claude.
+ */
+function proposed(value, owner) {
+  try {
+    return { proposal: proposalOf(value, owner) };
+  } catch (error) {
+    if (!(error instanceof Refusal)) {
+      throw error;
+    }
+    return { misfit: error.message.slice(0, MAX.reason) };
+  }
+}
+
+/**
  * Claude's answer, checked again as the schema says, since nothing that it writes
  * is trusted: the plan of a job, or a Refusal with the reason.
  */
@@ -1070,7 +1118,7 @@ export function readPlan(kind, raw, owner) {
   if (kind === "text") {
     return {
       answer: shortText(plan.answer, MAX.answer, "answer"),
-      proposal: proposalOf(plan.proposal, owner),
+      ...proposed(plan.proposal, owner),
       ...(plan.reply === undefined || plan.reply === null
         ? {}
         : { reply: shortText(plan.reply, MAX.draft, "reply") }),
@@ -1278,11 +1326,15 @@ export function answerBody(job, outcome, owner, effort = "") {
       const reply = { item: job.drafts, text: plan.reply };
       return answer({ type: "note", text: plan.answer, reply });
     }
+    if (plan.misfit !== undefined) {
+      const text = `${plan.answer}\n\n${say.noButton}: ${plan.misfit}.`;
+      return answer({ type: "note", text });
+    }
     if (plan.proposal === undefined) {
       return answer({ type: "note", text: plan.answer });
     }
     const { action, ...target } = plan.proposal;
-    if (action === "fix" && target.kind === "workflow" && !takesFix(job)) {
+    if (!takes(job, action, target.kind)) {
       // An older pager would refuse the proposal, and the answer with it.
       return answer({ type: "note", text: plan.answer });
     }

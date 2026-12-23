@@ -188,6 +188,8 @@ check() {
   fi
 
   local extract="bash scripts/diagrams.sh --extract turns each into a picture of a source in $sources/."
+  # Only a repository of the blueprint has the program that takes the blocks out.
+  [[ -f "$(tool)" ]] || extract="write each as a source in $sources/, draw it with bash scripts/diagrams.sh and show its pictures with a <picture>."
   if ((${#blocks[@]} > 0)); then
     printf '%s\n' "${blocks[@]}"
     if [[ "$in_use" == true ]]; then
@@ -198,7 +200,11 @@ check() {
   fi
   if ((${#problems[@]} > 0)); then
     printf '%s\n' "${problems[@]}"
-    echo "bash scripts/diagrams.sh --extract fixes what it can, with Docker: it takes the blocks out, writes the alt of each picture and draws the pictures anew."
+    if [[ -f "$(tool)" ]]; then
+      echo "bash scripts/diagrams.sh --extract fixes what it can, with Docker: it takes the blocks out, writes the alt of each picture and draws the pictures anew."
+    else
+      echo "bash scripts/diagrams.sh draws the pictures anew, with Docker, and the alt of each picture repeats the accTitle and the accDescr of its source."
+    fi
     return 1
   fi
   for file in "$sources"/*.mmd; do

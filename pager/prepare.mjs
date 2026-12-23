@@ -652,12 +652,14 @@ async function thingFiles(api, item, files) {
       const read = shownFor(item, await thread(api, named));
       shown.cuts = threadFile(read, files);
       shown.repo = item.repo;
-    } else if (entries !== null) {
+    }
+    if (entries !== null) {
+      // Those of a release come beside its notes, once a check stops it.
       const found = await failures(api, { repo: item.repo, entries });
-      shown.cuts = failuresFile(found, files);
-      shown.repo = found.entries.some((entry) => entry.unread === undefined)
-        ? item.repo
-        : "";
+      shown.cuts.push(...failuresFile(found, files));
+      if (found.entries.some((entry) => entry.unread === undefined)) {
+        shown.repo = item.repo;
+      }
     } else if (item.kind === "alert") {
       // The message names the file of an alert, which its repository shows.
       await api.get(`/repos/${item.repo}`);

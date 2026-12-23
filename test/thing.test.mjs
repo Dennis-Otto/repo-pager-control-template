@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { schema, task } from "../pager/core.mjs";
+import { answerBody, schema, task } from "../pager/core.mjs";
 import { GitHub } from "../pager/github.mjs";
 import { prepare } from "../pager/prepare.mjs";
 import { entriesOf, shownFor, threadOf } from "../pager/thing.mjs";
@@ -30,13 +30,18 @@ function thing(kind, links, extra = {}) {
 }
 
 /** Prepare the job of a text in the topic of a thing. */
-async function asked(net, item) {
+async function asked(net, item, more = {}) {
   const out = await mkdtemp(join(tmpdir(), "pager-"));
   const { job, outputs } = await prepare({
     eventName: "repository_dispatch",
     event: {
       action: "pager-text",
-      client_payload: { text: "What can I answer?", message: 5, thing: item },
+      client_payload: {
+        text: "What can I answer?",
+        message: 5,
+        thing: item,
+        ...more,
+      },
     },
     owner: OWNER,
     api: new GitHub("ghs_test", net.fetch),
@@ -203,6 +208,54 @@ describe("a text in the topic of another thing", () => {
     );
     assert.equal(names.includes("voice.md"), false);
     assert.equal(outputs.repo, REPO);
+  });
+
+  it("gets the log of the check that stops a release beside its notes", async () => {
+    const net = new Net()
+      .on("POST", "/graphql", () => json({ data: {} }))
+      .on("GET", "/issues/30", () =>
+        json({ html_url: `${PAGE}/pull/30`, body: "- One" }),
+      )
+      .on("GET", "/issues/30/comments?per_page=100", () => json([]))
+      .on("GET", "/pulls/30", () => json({ changed_files: 0 }))
+      .on("GET", "/pulls/30/files?per_page=100", () => json([]))
+      .on("GET", "/actions/jobs/51/logs", () => new Response("##[error]No"));
+    const release = thing(
+      "release",
+      [`${PAGE}/pull/30`, `${PAGE}/actions/runs/5/job/51`],
+      { number: 30, version: "1.2.3", state: "stopped" },
+    );
+    const { value, file, outputs } = await asked(net, release);
+    assert.equal((await value("thread.json")).body, "- One");
+    assert.equal((await value("failures.json"))[0].jobs[0].id, 51);
+    assert.match(await file(join("logs", "1-51.txt")), /No/);
+    assert.equal(outputs.repo, REPO);
+  });
+
+  it("hands what its pager takes on to the job that answers, which never gets the thing", async () => {
+    const net = new Net().on("POST", "/graphql", () => json({ data: {} }));
+    const path = ".github/workflows/ci.yml";
+    const { outputs } = await asked(
+      net,
+      thing("workflow", [`${PAGE}/actions/runs/5`], { path, fixes: true }),
+      { releases: true },
+    );
+    const job = JSON.parse(outputs.job);
+    assert.equal("item" in job, false);
+    const answered = (kind, more = {}) =>
+      answerBody(
+        job,
+        {
+          ask: "success",
+          plan: JSON.stringify({
+            answer: "I can.",
+            proposal: { action: "fix", kind, repo: REPO, ...more },
+          }),
+        },
+        OWNER,
+      );
+    assert.equal(answered("workflow", { path }).type, "proposal");
+    assert.equal(answered("release").type, "proposal");
   });
 
   it("gets the logs of what fails, by the links of an alarm or a workflow", async () => {

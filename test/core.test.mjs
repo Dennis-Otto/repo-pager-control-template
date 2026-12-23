@@ -159,10 +159,14 @@ describe("the events", () => {
       read("pager-text", {
         text: "Fix it",
         thing: { ...thing, kind, path, fixes: value },
-      }).item.fixes;
+      }).fixes;
     assert.equal(fixes("workflow", true), true);
     assert.equal(fixes("workflow", "yes"), undefined);
     assert.equal(fixes("alarm", true), undefined);
+    const releases = (value) =>
+      read("pager-text", { text: "Hold it", releases: value }).releases;
+    assert.equal(releases(true), true);
+    assert.equal(releases("yes"), undefined);
   });
 
   it("answers a free text without a thing that doesn't check out", () => {
@@ -510,9 +514,9 @@ describe("the schemas and the tasks", () => {
       schema("text").properties.proposal.properties.kind.enum.toSorted(),
       ["alarm", "alert", "contribution", "release", "workflow"],
     );
-    // The pager has 🔁 Rerun for an alarm and a failing workflow, which free text may
-    // propose too, and 🛠 Start fix, but no ⏰ Later for a workflow.
-    assert.deepEqual(PROPOSABLE.rerun, ["alarm", "workflow"]);
+    // The pager has 🔁 Rerun for an alarm, a failing workflow and a release that a check
+    // stopped, which free text may propose too, and 🛠 Start fix, but no ⏰ Later for a workflow.
+    assert.deepEqual(PROPOSABLE.rerun, ["alarm", "workflow", "release"]);
     assert.ok(PROPOSABLE.ignore.includes("workflow"));
     assert.ok(PROPOSABLE.fix.includes("workflow"));
     assert.ok(!PROPOSABLE.later.includes("workflow"));
@@ -754,11 +758,16 @@ describe("the schemas and the tasks", () => {
     // 🛠 Start fix of a workflow only for a pager that says that it takes it.
     assert.match(failing, /- `fix` on alarm, alert\n/);
     assert.match(
-      task({ kind: "text", language: "en", item: { ...item, fixes: true } }, [
-        "item.json",
-      ]),
+      task({ kind: "text", language: "en", item, fixes: true }, ["item.json"]),
       /- `fix` on alarm, alert, workflow\n/,
     );
+    // What a release takes besides 🔀 Merge, only for a pager that says that it does.
+    assert.doesNotMatch(text, /`hold`|, release\n- `rerun`/);
+    const released = task({ kind: "text", language: "en", releases: true }, []);
+    assert.match(released, /- `hold` on release\n/);
+    assert.match(released, /- `fix` on alarm, alert, release\n/);
+    assert.match(released, /- `rerun` on alarm, release\n/);
+    assert.match(released, /`hold` takes back one that is on its way/);
     assert.match(failing, /- `ignore` on .*, workflow\n/);
     assert.match(failing, /a workflow the one workflow of `data\/item.json`/);
     assert.match(failing, /or the path of a workflow\./);
@@ -797,6 +806,20 @@ describe("the schemas and the tasks", () => {
       );
       assert.match(review, /so name the file or quote the words/);
     }
+    // Where the pager posts into the thread of the comment, its place says the line.
+    const inThread = task(
+      {
+        kind: "draft",
+        repo: REPO,
+        number: 3,
+        pull: true,
+        reviewComment: 7,
+        inThread: true,
+      },
+      ["thread.json"],
+    );
+    assert.match(inThread, /goes into the thread of that comment/);
+    assert.doesNotMatch(inThread, /quote the words/);
     const discussion = task(
       { kind: "draft", repo: REPO, number: 31, pull: false, discussion: true },
       ["thread.json", "voice.md"],
@@ -940,41 +963,37 @@ describe("the answer of Claude", () => {
         .proposal,
       { action: "rerun", kind: "alarm", repo: REPO },
     );
-    const proposal = (value) => () =>
-      plan("text", { answer: "x", proposal: value });
+    // One that doesn't fit costs its button, and not the answer.
+    const misfits = (value, why) => {
+      const read = plan("text", { answer: "x", proposal: value });
+      assert.equal(read.answer, "x");
+      assert.equal(read.proposal, undefined);
+      assert.match(read.misfit, why);
+    };
     for (const path of [undefined, "", 5, "x".repeat(MAX.path + 1)]) {
-      refuses(proposal({ ...workflow, path }), /a workflow without its path/);
+      misfits({ ...workflow, path }, /a workflow without its path/);
     }
-    refuses(
-      proposal({ ...workflow, action: "later" }),
-      /later doesn't act on workflow/,
-    );
-    refuses(
-      proposal({ action: "send", kind: "contribution", repo: REPO }),
+    misfits({ ...workflow, action: "later" }, /later doesn't act on workflow/);
+    misfits(
+      { action: "send", kind: "contribution", repo: REPO },
       /outside the allowlist/,
     );
     for (const action of ["constructor", "toString", "__proto__"]) {
-      refuses(
-        proposal({ action, kind: "contribution", repo: REPO }),
+      misfits(
+        { action, kind: "contribution", repo: REPO },
         /outside the allowlist/,
       );
     }
-    refuses(
-      proposal({ action: "merge", kind: "alarm", repo: REPO }),
+    misfits(
+      { action: "merge", kind: "alarm", repo: REPO },
       /doesn't act on alarm/,
     );
-    refuses(
-      proposal({ action: "rerun", kind: "alert", repo: REPO }),
+    misfits(
+      { action: "rerun", kind: "alert", repo: REPO },
       /rerun doesn't act on alert/,
     );
-    refuses(
-      proposal({ action: "fix", kind: "alarm", repo: "octocat/x" }),
-      /belong/,
-    );
-    refuses(
-      proposal({ action: "draft", kind: "contribution", repo: REPO }),
-      /number/,
-    );
+    misfits({ action: "fix", kind: "alarm", repo: "octocat/x" }, /belong/);
+    misfits({ action: "draft", kind: "contribution", repo: REPO }, /number/);
   });
 
   it("refuses what isn't an answer of the schema", () => {
@@ -1233,7 +1252,7 @@ describe("the body for the pager", () => {
       }),
     };
     const thing = { kind: "workflow", path };
-    const fixes = { ...text, item: { ...thing, fixes: true } };
+    const fixes = { ...text, item: thing, fixes: true };
     assert.deepEqual(body(fixes, outcome).target, {
       kind: "workflow",
       repo: REPO,
@@ -1243,6 +1262,45 @@ describe("the body for the pager", () => {
       assert.equal(body(job, outcome).type, "note");
       assert.equal(body(job, outcome).text, "I can.");
     }
+  });
+
+  it("proposes to hold back, rerun or fix a release only to a pager that takes it", () => {
+    for (const action of ["hold", "rerun", "fix"]) {
+      const outcome = {
+        plan: JSON.stringify({
+          answer: "I can.",
+          proposal: { action, kind: "release", repo: REPO },
+        }),
+      };
+      assert.deepEqual(body({ ...text, releases: true }, outcome), {
+        type: "proposal",
+        text: "I can.",
+        action,
+        target: { kind: "release", repo: REPO },
+      });
+      assert.deepEqual(body(text, outcome), { type: "note", text: "I can." });
+    }
+  });
+
+  it("answers without a button when the proposal doesn't fit, and says why", () => {
+    const plan = JSON.stringify({
+      answer: "It is green.",
+      proposal: { action: "merge", kind: "contribution", repo: REPO },
+    });
+    assert.deepEqual(body(text, { plan }), {
+      type: "note",
+      text: "It is green.\n\nNo button, since the answer names one that doesn't fit: merge doesn't act on contribution.",
+    });
+    assert.match(
+      body({ ...text, language: "de" }, { plan }).text,
+      /Kein Knopf, weil die Antwort einen nennt, der nicht passt: merge/,
+    );
+    // Whatever Claude wrote in its place, the pager's message has room for it.
+    const long = JSON.stringify({
+      answer: "x".repeat(MAX.answer),
+      proposal: { action: "merge", kind: "y".repeat(9000), repo: REPO },
+    });
+    assert.ok(body(text, { plan: long }).text.length < MAX.draft);
   });
 
   it("brings a reply to the person of its thing where the pager takes one, instead of a proposal", () => {
@@ -1350,8 +1408,8 @@ describe("the body for the pager", () => {
       `❌ No answer: the step of Claude failed. The run: ${RUN}`,
     );
     assert.equal(
-      body(text, { plan: '{"answer":"x","proposal":{"action":"send"}}' }).text,
-      `❌ No answer: it proposes an action outside the allowlist. The run: ${RUN}`,
+      body(text, { plan: '{"answer":" "}' }).text,
+      `❌ No answer: the answer has no answer. The run: ${RUN}`,
     );
   });
 
